@@ -1,0 +1,691 @@
+{
+  "entities": {
+    "Restaurant": {
+      "title": "Restaurant",
+      "description": "Core restaurant configuration and operational mode for Meera Veg.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "website": { "type": "string", "maxLength": 200 },
+        "officialMenuPdfUrl": { "type": "string", "maxLength": 300 },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "timezone": { "type": "string", "enum": ["Asia/Kolkata"] },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "gstin": { "type": "string", "maxLength": 20 },
+        "ownerUid": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "supportAccessGranted": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "name", "currency", "timezone", "environment", "ownerUid", "supportAccessGranted", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Restaurant branch details (Hadapsar, Pune).",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "address": { "type": "string", "minLength": 5, "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "lunchHours": { "type": "string", "maxLength": 60 },
+        "dinnerHours": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "name", "address", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user display profile without self-assigned RBAC privileges.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["ACTIVE", "DISABLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "restaurantId", "branchId", "displayName", "email", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "RoleAssignment": {
+      "title": "RoleAssignment",
+      "description": "Authoritative RBAC role assignment document keyed by UID or invite email.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "role": { "type": "string", "enum": ["OWNER", "MANAGER", "KITCHEN", "CASHIER", "CUSTOMER", "BSS_SUPER_ADMIN"] },
+        "isActive": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["ACTIVE", "REVOKED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["email", "restaurantId", "branchId", "role", "isActive", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "DiningTable": {
+      "title": "DiningTable",
+      "description": "Physical dining table with QR token and real-time operational status.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "tableNumber": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "capacity": { "type": "integer" },
+        "qrToken": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "status": { "type": "string", "enum": ["AVAILABLE", "NEW_ORDER", "PREPARING", "READY", "SERVED", "PAYMENT_PENDING", "CLOSED"] },
+        "isEnabled": { "type": "boolean" },
+        "activeSessionId": { "type": "string", "maxLength": 128 },
+        "currentCustomerName": { "type": "string", "maxLength": 120 },
+        "currentOrderId": { "type": "string", "maxLength": 128 },
+        "itemCount": { "type": "integer" },
+        "runningBill": { "type": "number" },
+        "sessionStartedAt": { "type": "string", "maxLength": 64 },
+        "serviceRequest": { "type": "string", "enum": ["NONE", "WAITER", "WATER", "BILL"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "tableNumber", "label", "capacity", "qrToken", "status", "isEnabled", "createdAt", "updatedAt", "createdBy"]
+    },
+    "TableSession": {
+      "title": "TableSession",
+      "description": "Active or closed customer dining session at a table.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "tableId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "tableNumber": { "type": "string", "maxLength": 20 },
+        "qrToken": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "customerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerMobile": { "type": "string", "minLength": 10, "maxLength": 15 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "whatsappConsent": { "type": "boolean" },
+        "participantUids": { "type": "array" },
+        "billId": { "type": "string", "maxLength": 128 },
+        "totalAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["ACTIVE", "PAYMENT_PENDING", "SETTLED", "CLOSED", "MERGED"] },
+        "mergedIntoSessionId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "closedAt": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "environment", "tableId", "tableNumber", "qrToken", "customerUid", "customerName", "customerMobile", "whatsappConsent", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Customer profile, mobile verification, WhatsApp consent, and spend summary.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "mobile": { "type": "string", "minLength": 10, "maxLength": 15 },
+        "email": { "type": "string", "maxLength": 160 },
+        "mobileVerified": { "type": "boolean" },
+        "whatsappConsent": { "type": "boolean" },
+        "totalVisits": { "type": "integer" },
+        "totalSpend": { "type": "number" },
+        "currentPoints": { "type": "integer" },
+        "lastVisitAt": { "type": "string", "maxLength": 64 },
+        "feedback": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["ACTIVE", "BLOCKED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "restaurantId", "branchId", "name", "mobile", "mobileVerified", "whatsappConsent", "totalVisits", "totalSpend", "currentPoints", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "MenuCategory": {
+      "title": "MenuCategory",
+      "description": "Food menu category with display order and publication status.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 300 },
+        "displayOrder": { "type": "integer" },
+        "isPublished": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["ACTIVE", "DRAFT", "DISABLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "name", "displayOrder", "isPublished", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "Pure vegetarian menu dish imported from official PDF or added by owner.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "categoryId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "categoryName": { "type": "string", "maxLength": 100 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 400 },
+        "price": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "variants": { "type": "array" },
+        "addons": { "type": "array" },
+        "prepInstructions": { "type": "string", "maxLength": 200 },
+        "isAvailable": { "type": "boolean" },
+        "isSoldOut": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "loyaltyEligible": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["OFFICIAL_PDF", "MANUAL"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "PENDING_APPROVAL", "DISABLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "categoryId", "name", "price", "taxRate", "isAvailable", "isSoldOut", "isPublished", "loyaltyEligible", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Individual customer or staff order linked to a table session.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "tableId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "tableNumber": { "type": "string", "maxLength": 20 },
+        "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "customerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerMobile": { "type": "string", "maxLength": 15 },
+        "itemsSummary": { "type": "array" },
+        "itemCount": { "type": "integer" },
+        "subtotal": { "type": "number" },
+        "specialInstructions": { "type": "string", "maxLength": 300 },
+        "rejectionReason": { "type": "string", "maxLength": 200 },
+        "isAdditionalOrder": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["NEW", "ACCEPTED", "PREPARING", "READY", "SERVED", "PAYMENT_PENDING", "PAID", "CLOSED", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["orderNumber", "restaurantId", "branchId", "environment", "tableId", "tableNumber", "sessionId", "customerUid", "customerName", "itemCount", "subtotal", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Line item belonging to an order.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "customerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "menuItemId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 140 },
+        "categoryName": { "type": "string", "maxLength": 100 },
+        "variantName": { "type": "string", "maxLength": 80 },
+        "quantity": { "type": "integer" },
+        "unitPrice": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "lineTotal": { "type": "number" },
+        "specialNote": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["ACTIVE", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "environment", "orderId", "sessionId", "customerUid", "menuItemId", "name", "quantity", "unitPrice", "lineTotal", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "KitchenTicket": {
+      "title": "KitchenTicket",
+      "description": "Kitchen Display System ticket for preparation tracking.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "tableId": { "type": "string", "maxLength": 128 },
+        "tableNumber": { "type": "string", "maxLength": 20 },
+        "items": { "type": "array" },
+        "specialInstructions": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["NEW", "PREPARING", "READY", "COMPLETED", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "environment", "orderId", "orderNumber", "tableNumber", "items", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "Bill": {
+      "title": "Bill",
+      "description": "GST invoice and central payment reconciliation ledger header.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "tableId": { "type": "string", "maxLength": 128 },
+        "tableNumber": { "type": "string", "maxLength": 20 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerMobile": { "type": "string", "maxLength": 15 },
+        "orderIds": { "type": "array" },
+        "lineItems": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "discountReason": { "type": "string", "maxLength": 140 },
+        "gstAmount": { "type": "number" },
+        "gstRate": { "type": "number" },
+        "serviceChargeAmount": { "type": "number" },
+        "loyaltyPointsRedeemed": { "type": "integer" },
+        "loyaltyDiscountAmount": { "type": "number" },
+        "totalPayable": { "type": "number" },
+        "verifiedPaidAmount": { "type": "number" },
+        "refundedAmount": { "type": "number" },
+        "outstandingBalance": { "type": "number" },
+        "loyaltyPointsCredited": { "type": "integer" },
+        "loyaltyCredited": { "type": "boolean" },
+        "whatsappSent": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["DRAFT", "UNPAID", "PARTIALLY_PAID", "PAID", "REFUNDED", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["invoiceNumber", "restaurantId", "branchId", "environment", "sessionId", "tableNumber", "customerUid", "customerName", "subtotal", "discountAmount", "gstAmount", "serviceChargeAmount", "loyaltyDiscountAmount", "totalPayable", "verifiedPaidAmount", "outstandingBalance", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Individual verified or awaiting-verification payment transaction against an invoice.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "billId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "method": { "type": "string", "enum": ["RAZORPAY", "DIRECT_UPI", "CASH"] },
+        "amount": { "type": "number" },
+        "amountReceived": { "type": "number" },
+        "changeReturned": { "type": "number" },
+        "razorpayOrderId": { "type": "string", "maxLength": 100 },
+        "razorpayPaymentId": { "type": "string", "maxLength": 100 },
+        "upiId": { "type": "string", "maxLength": 100 },
+        "utrNumber": { "type": "string", "maxLength": 80 },
+        "cashierUid": { "type": "string", "maxLength": 128 },
+        "cashierName": { "type": "string", "maxLength": 120 },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["PENDING", "AWAITING_VERIFICATION", "VERIFIED", "FAILED", "EXPIRED", "REFUNDED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "environment", "billId", "invoiceNumber", "method", "amount", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "PaymentAttempt": {
+      "title": "PaymentAttempt",
+      "description": "Razorpay checkout/QR attempt tracking.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "billId": { "type": "string", "maxLength": 128 },
+        "razorpayOrderId": { "type": "string", "maxLength": 100 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["CREATED", "VERIFIED", "FAILED", "EXPIRED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "environment", "billId", "amount", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "PaymentEvent": {
+      "title": "PaymentEvent",
+      "description": "Idempotent webhook and reconciliation event log.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "eventKey": { "type": "string", "maxLength": 140 },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "billId": { "type": "string", "maxLength": 128 },
+        "razorpayPaymentId": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["PROCESSED", "DUPLICATE", "FAILED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "environment", "eventKey", "eventType", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "LoyaltyAccount": {
+      "title": "LoyaltyAccount",
+      "description": "Customer loyalty balance and lifetime stats.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "customerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerMobile": { "type": "string", "maxLength": 15 },
+        "currentPoints": { "type": "integer" },
+        "pointsEarned": { "type": "integer" },
+        "pointsRedeemed": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "FROZEN"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "customerUid", "currentPoints", "pointsEarned", "pointsRedeemed", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "LoyaltyTransaction": {
+      "title": "LoyaltyTransaction",
+      "description": "Immutable loyalty points credit, redemption, or reversal ledger entry.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "customerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "billId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["EARN", "REDEEM", "REVERSAL"] },
+        "points": { "type": "integer" },
+        "rupeeValue": { "type": "number" },
+        "note": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["COMPLETED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "environment", "customerUid", "billId", "type", "points", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "Discount": {
+      "title": "Discount",
+      "description": "Authorized discount rules and applied discount records.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "name": { "type": "string", "maxLength": 100 },
+        "type": { "type": "string", "enum": ["PERCENTAGE", "FLAT"] },
+        "value": { "type": "number" },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "name", "type", "value", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "Refund": {
+      "title": "Refund",
+      "description": "Authorized refund record linked to bill and payment.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "billId": { "type": "string", "maxLength": 128 },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 240 },
+        "method": { "type": "string", "enum": ["RAZORPAY", "DIRECT_UPI", "CASH"] },
+        "razorpayRefundId": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["PROCESSED", "FAILED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "environment", "billId", "paymentId", "amount", "reason", "method", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "CashierShift": {
+      "title": "CashierShift",
+      "description": "Cashier shift opening/closing cash drawer reconciliation.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "cashierUid": { "type": "string", "maxLength": 128 },
+        "cashierName": { "type": "string", "maxLength": 120 },
+        "openingCash": { "type": "number" },
+        "cashSales": { "type": "number" },
+        "razorpaySales": { "type": "number" },
+        "upiSales": { "type": "number" },
+        "refunds": { "type": "number" },
+        "expectedCash": { "type": "number" },
+        "actualCash": { "type": "number" },
+        "cashDifference": { "type": "number" },
+        "closingNotes": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["OPEN", "CLOSED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "environment", "cashierUid", "cashierName", "openingCash", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "WhatsAppMessage": {
+      "title": "WhatsAppMessage",
+      "description": "WhatsApp invoice and reminder delivery log.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "billId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "recipientPhone": { "type": "string", "maxLength": 20 },
+        "messageType": { "type": "string", "enum": ["PAID_RECEIPT", "UNPAID_BILL", "PAYMENT_REMINDER", "PROMOTIONAL"] },
+        "providerMessageId": { "type": "string", "maxLength": 140 },
+        "status": { "type": "string", "enum": ["QUEUED", "SENT", "DELIVERED", "SIMULATED_TEST", "FAILED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "environment", "recipientPhone", "messageType", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Real-time manager/waiter/kitchen alerts.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "type": { "type": "string", "enum": ["NEW_ORDER", "WAITER_CALL", "WATER_REQUEST", "BILL_REQUEST", "PAYMENT_ALERT"] },
+        "tableId": { "type": "string", "maxLength": 128 },
+        "tableNumber": { "type": "string", "maxLength": 20 },
+        "title": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 300 },
+        "isRead": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["UNREAD", "ACKNOWLEDGED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "environment", "type", "title", "message", "isRead", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable audit trail of every staff, billing, payment, and admin action.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "action": { "type": "string", "maxLength": 80 },
+        "entityType": { "type": "string", "maxLength": 60 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["LOGGED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "environment", "actorUid", "action", "entityType", "entityId", "summary", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "Settings": {
+      "title": "Settings",
+      "description": "Non-secret restaurant settings: GST rates, Direct UPI QR, loyalty rules, invoice & printer preferences.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "gstEnabled": { "type": "boolean" },
+        "defaultGstRate": { "type": "number" },
+        "serviceChargeRate": { "type": "number" },
+        "merchantUpiId": { "type": "string", "maxLength": 100 },
+        "merchantDisplayName": { "type": "string", "maxLength": 120 },
+        "merchantBankRef": { "type": "string", "maxLength": 160 },
+        "staticUpiQrUrl": { "type": "string", "maxLength": 300 },
+        "loyaltyEarnPer100": { "type": "integer" },
+        "loyaltyPointValueInr": { "type": "number" },
+        "loyaltyMinRedeemPoints": { "type": "integer" },
+        "loyaltyMaxRedeemPercent": { "type": "number" },
+        "loyaltyExpiryDays": { "type": "integer" },
+        "soundNotificationsEnabled": { "type": "boolean" },
+        "whatsappTemplateName": { "type": "string", "maxLength": 100 },
+        "invoicePrefix": { "type": "string", "maxLength": 20 },
+        "printerPaperSize": { "type": "string", "enum": ["80mm", "58mm", "A4"] },
+        "status": { "type": "string", "enum": ["ACTIVE"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "gstEnabled", "defaultGstRate", "serviceChargeRate", "loyaltyEarnPer100", "loyaltyPointValueInr", "status", "createdAt", "updatedAt", "createdBy"]
+    }
+  },
+  "firestore": {
+    "/restaurants/{restaurantId}": {
+      "schema": { "$ref": "#/entities/Restaurant" },
+      "description": "Restaurant master configuration documents."
+    },
+    "/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Restaurant branch details."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile documents isolated by UID."
+    },
+    "/roles/{roleId}": {
+      "schema": { "$ref": "#/entities/RoleAssignment" },
+      "description": "Staff and super admin role assignments."
+    },
+    "/tables/{tableId}": {
+      "schema": { "$ref": "#/entities/DiningTable" },
+      "description": "Restaurant dining tables and active session summary."
+    },
+    "/tableSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/TableSession" },
+      "description": "Customer table sessions."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer PII and loyalty profile."
+    },
+    "/menuCategories/{categoryId}": {
+      "schema": { "$ref": "#/entities/MenuCategory" },
+      "description": "Digital menu categories."
+    },
+    "/menuItems/{itemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Digital menu items."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Live customer and staff orders."
+    },
+    "/orderItems/{orderItemId}": {
+      "schema": { "$ref": "#/entities/OrderItem" },
+      "description": "Order line items."
+    },
+    "/kitchenTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/KitchenTicket" },
+      "description": "Kitchen Display System tickets."
+    },
+    "/bills/{billId}": {
+      "schema": { "$ref": "#/entities/Bill" },
+      "description": "Restaurant GST invoices and payment ledger headers."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Razorpay, Direct UPI, and Cash payment records."
+    },
+    "/paymentAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/PaymentAttempt" },
+      "description": "Razorpay payment attempt tracking."
+    },
+    "/paymentEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/PaymentEvent" },
+      "description": "Webhook idempotency and payment events."
+    },
+    "/loyaltyAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/LoyaltyAccount" },
+      "description": "Customer loyalty account balances."
+    },
+    "/loyaltyTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/LoyaltyTransaction" },
+      "description": "Customer loyalty credit and redemption history."
+    },
+    "/discounts/{discountId}": {
+      "schema": { "$ref": "#/entities/Discount" },
+      "description": "Configured discount rules."
+    },
+    "/refunds/{refundId}": {
+      "schema": { "$ref": "#/entities/Refund" },
+      "description": "Authorized payment refund records."
+    },
+    "/cashierShifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/CashierShift" },
+      "description": "Cashier shift cash drawer logs."
+    },
+    "/whatsappMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/WhatsAppMessage" },
+      "description": "WhatsApp digital invoice delivery records."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Real-time manager and kitchen notifications."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable system and restaurant audit logs."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/Settings" },
+      "description": "Non-secret operational configuration for GST, UPI, loyalty, and printer."
+    }
+  }
+}

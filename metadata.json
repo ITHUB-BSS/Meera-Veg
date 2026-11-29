@@ -1,0 +1,6 @@
+{
+  "name": "Meera Veg — Smart Restaurant Management & QR Ordering",
+  "description": "Complete restaurant management, QR table ordering, KDS, billing, Razorpay/UPI/cash payments, WhatsApp invoicing, loyalty programme, and analytics system for Meera Veg, Hadapsar, Pune.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
