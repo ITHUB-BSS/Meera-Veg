@@ -36,6 +36,7 @@ import {
   type MenuItemDoc,
   type OrderDoc,
   type OrderItemSummary,
+  type PublicBrandingDoc,
   type SettingsDoc,
   BRANCH_ID,
   formatDateTimeIST,
@@ -48,6 +49,7 @@ interface CustomerPortalProps {
   user: User;
   environment: AppEnvironment;
   settings: SettingsDoc | null;
+  branding?: PublicBrandingDoc | null;
   initialTableId?: string;
   initialQrToken?: string;
 }
@@ -71,9 +73,13 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   user,
   environment,
   settings,
+  branding,
   initialTableId,
   initialQrToken,
 }) => {
+  const brandName = branding?.restaurantName || 'Meera Veg';
+  const branchLabel = branding?.branchLabel || 'Gadital, Hadapsar, Pune';
+  const heroSrc = branding?.heroImageUrl || '/src/assets/images/meera_hero_dining_1795957103348.jpg';
   const [tableId, setTableId] = useState(initialTableId || 'table-01');
   const [qrTokenInput, setQrTokenInput] = useState(initialQrToken || '');
   const [activeTable, setActiveTable] = useState<DiningTableDoc | null>(null);
@@ -469,21 +475,22 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-8 items-stretch">
         <div className="lg:col-span-7 relative overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-900 min-h-[220px] flex items-end">
           <img
-            src="/src/assets/images/meera_hero_dining_1795957103348.jpg"
-            alt="Meera Veg Pure Vegetarian Dining Spread"
+            src={heroSrc}
+            alt={`${brandName} Dining`}
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover opacity-80"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent" />
           <div className="relative z-10 p-6 text-white w-full">
             <p className="text-xs font-medium tracking-wide text-amber-300 mb-1">
-              Pure Vegetarian Craft · Gadital, Hadapsar, Pune
+              {branchLabel}
             </p>
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-balance">
-              Welcome to Meera Veg
+              Welcome to {brandName}
             </h1>
             <p className="text-sm text-zinc-200 mt-1.5 max-w-xl">
-              Browse our fresh kitchen menu, customize your spice or Jain preferences, and send orders directly to your table.
+              {branding?.tagline ||
+                'Browse our fresh kitchen menu, customize your spice or Jain preferences, and send orders directly to your table.'}
             </p>
           </div>
         </div>

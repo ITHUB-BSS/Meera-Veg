@@ -109,12 +109,14 @@ service cloud.firestore {
 
     function isValidRestaurant(data) {
       return data.keys().hasAll(['restaurantId', 'name', 'currency', 'timezone', 'environment', 'ownerUid', 'supportAccessGranted', 'status', 'createdAt', 'updatedAt', 'createdBy'])
-        && data.keys().hasOnly(['restaurantId', 'name', 'tagline', 'website', 'officialMenuPdfUrl', 'currency', 'timezone', 'environment', 'gstin', 'ownerUid', 'supportAccessGranted', 'status', 'createdAt', 'updatedAt', 'createdBy'])
+        && data.keys().hasOnly(['restaurantId', 'name', 'tagline', 'website', 'officialMenuPdfUrl', 'heroImageUrl', 'logoUrl', 'currency', 'timezone', 'environment', 'gstin', 'ownerUid', 'supportAccessGranted', 'status', 'createdAt', 'updatedAt', 'createdBy'])
         && isValidId(data.restaurantId)
         && isValidString(data.name, 2, 120)
         && isValidOptString(data, 'tagline', 200)
         && isValidOptString(data, 'website', 200)
         && isValidOptString(data, 'officialMenuPdfUrl', 300)
+        && isValidOptString(data, 'heroImageUrl', 500)
+        && isValidOptString(data, 'logoUrl', 500)
         && data.currency == 'INR'
         && data.timezone == 'Asia/Kolkata'
         && isValidEnv(data.environment)
@@ -567,6 +569,25 @@ service cloud.firestore {
         && isValidString(data.createdBy, 1, 128);
     }
 
+    function isValidPublicBranding(data) {
+      return data.keys().hasAll(['restaurantId', 'branchId', 'restaurantName', 'branchLabel', 'address', 'status', 'createdAt', 'updatedAt', 'createdBy'])
+        && data.keys().hasOnly(['restaurantId', 'branchId', 'restaurantName', 'branchLabel', 'tagline', 'address', 'phone', 'lunchHours', 'dinnerHours', 'heroImageUrl', 'logoUrl', 'website', 'status', 'createdAt', 'updatedAt', 'createdBy'])
+        && isValidId(data.restaurantId)
+        && isValidId(data.branchId)
+        && isValidString(data.restaurantName, 2, 120)
+        && isValidString(data.branchLabel, 2, 120)
+        && isValidOptString(data, 'tagline', 200)
+        && isValidString(data.address, 5, 300)
+        && isValidOptString(data, 'phone', 20)
+        && isValidOptString(data, 'lunchHours', 60)
+        && isValidOptString(data, 'dinnerHours', 60)
+        && isValidOptString(data, 'heroImageUrl', 500)
+        && isValidOptString(data, 'logoUrl', 500)
+        && isValidOptString(data, 'website', 200)
+        && data.status == 'ACTIVE'
+        && isValidString(data.createdBy, 1, 128);
+    }
+
     // =========================================================
     // COLLECTION MATCH BLOCKS
     // =========================================================
@@ -910,6 +931,18 @@ service cloud.firestore {
         && (isOwner() || isSuperAdmin());
       allow update: if isVerifiedUser() && isValidId(settingId) && isValidSettings(incoming()) && isValidUpdateTimestamps(incoming())
         && (isOwner() || isSuperAdmin());
+      allow delete: if false;
+    }
+
+    match /publicBranding/{brandId} {
+      allow get: if isValidId(brandId) && brandId == 'default';
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidId(brandId) && brandId == 'default'
+        && isValidPublicBranding(incoming()) && isValidCreateTimestamps(incoming())
+        && (isOwner() || isManager() || isSuperAdmin());
+      allow update: if isVerifiedUser() && isValidId(brandId) && brandId == 'default'
+        && isValidPublicBranding(incoming()) && isValidUpdateTimestamps(incoming())
+        && (isOwner() || isManager() || isSuperAdmin());
       allow delete: if false;
     }
   }

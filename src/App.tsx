@@ -6,6 +6,7 @@ import { auth, db, googleProvider, handleFirestoreError, OperationType } from '.
 import {
   type AppEnvironment,
   type BranchDoc,
+  type PublicBrandingDoc,
   type RestaurantDoc,
   type SettingsDoc,
   type UserRole,
@@ -13,8 +14,9 @@ import {
   formatDateTimeIST,
   RESTAURANT_ID,
   SUPER_ADMIN_EMAIL,
+  toDateObj,
 } from './types';
-import { bootstrapMeeraVegIfNeeded, ensureUserAndRole } from './services/posService';
+import { bootstrapMeeraVegIfNeeded, ensureUserAndRole, syncPublicBranding } from './services/posService';
 import { CustomerPortal } from './components/CustomerPortal';
 import { ManagerDashboard } from './components/ManagerDashboard';
 import { KitchenDisplay } from './components/KitchenDisplay';
@@ -42,6 +44,26 @@ interface NavTab {
   primary?: boolean;
 }
 
+const DEFAULT_BRANDING: PublicBrandingDoc = {
+  id: 'default',
+  restaurantId: RESTAURANT_ID,
+  branchId: BRANCH_ID,
+  restaurantName: 'Meera Veg',
+  branchLabel: 'Hadapsar, Pune',
+  tagline: 'Authentic Indian Vegetarian Dining — complete QR ordering, kitchen display, GST billing, and customer loyalty platform.',
+  address: 'Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune, Maharashtra 411028',
+  phone: '+91 8481813000',
+  lunchHours: '7:30 AM – 3:00 PM',
+  dinnerHours: '5:30 PM – 11:00 PM',
+  heroImageUrl: '/src/assets/images/meera_hero_dining_1795957103348.jpg',
+  logoUrl: '',
+  website: 'https://meeraveg.in/',
+  status: 'ACTIVE',
+  createdBy: 'system',
+};
+
+const BRANDING_CACHE_KEY = 'mv_public_branding_v1';
+
 export default function App() {
   const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
   const isQrEntry = urlParams.get('mode') === 'qr';
@@ -59,6 +81,15 @@ export default function App() {
   const [restaurant, setRestaurant] = useState<RestaurantDoc | null>(null);
   const [branch, setBranch] = useState<BranchDoc | null>(null);
   const [settings, setSettings] = useState<SettingsDoc | null>(null);
+  const [publicBranding, setPublicBranding] = useState<PublicBrandingDoc | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(BRANDING_CACHE_KEY);
+      return raw ? (JSON.parse(raw) as PublicBrandingDoc) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [publicBrandingChecked, setPublicBrandingChecked] = useState(false);
   const [restaurantChecked, setRestaurantChecked] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
 
@@ -76,6 +107,25 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const unsubBrand = onSnapshot(
+      doc(db, 'publicBranding', 'default'),
+      (snap) => {
+        setPublicBrandingChecked(true);
+        if (snap.exists()) {
+          const data = { id: snap.id, ...snap.data() } as PublicBrandingDoc;
+          setPublicBranding(data);
+          try {
+            window.localStorage.setItem(BRANDING_CACHE_KEY, JSON.stringify(data));
+          } catch {
+            // Ignore storage quota issues
+          }
+        }
+      },
+      () => {
+        setPublicBrandingChecked(true);
+      }
+    );
+
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
@@ -86,7 +136,10 @@ export default function App() {
         setRestaurantChecked(false);
       }
     });
-    return () => unsub();
+    return () => {
+      unsubBrand();
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -173,6 +226,93 @@ export default function App() {
   const isSuperAdminUser =
     user?.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() || userRole === 'BSS_SUPER_ADMIN';
   const isOwnerUser = userRole === 'OWNER' || (restaurant?.ownerUid === user?.uid && Boolean(user?.uid));
+
+  // Sync restaurant/branch branding to publicBranding/default if edited directly in Firebase Console
+  useEffect(() => {
+    if (!user || !restaurant || !branch || !publicBrandingChecked) return;
+    if (!(isOwnerUser || userRole === 'MANAGER' || isSuperAdminUser)) return;
+
+    const restUpdatedMs = restaurant.updatedAt ? toDateObj(restaurant.updatedAt).getTime() : 0;
+    const branchUpdatedMs = branch.updatedAt ? toDateObj(branch.updatedAt).getTime() : 0;
+    const pubUpdatedMs = publicBranding?.updatedAt ? toDateObj(publicBranding.updatedAt).getTime() : 0;
+
+    if (!publicBranding || restUpdatedMs > pubUpdatedMs + 2000 || branchUpdatedMs > pubUpdatedMs + 2000) {
+      void syncPublicBranding({
+        actorUid: user.uid,
+        restaurantName: restaurant.name,
+        branchLabel: branch.name || 'Hadapsar, Pune',
+        tagline: restaurant.tagline || DEFAULT_BRANDING.tagline,
+        address: branch.address || DEFAULT_BRANDING.address,
+        phone: branch.phone || DEFAULT_BRANDING.phone,
+        lunchHours: branch.lunchHours || DEFAULT_BRANDING.lunchHours,
+        dinnerHours: branch.dinnerHours || DEFAULT_BRANDING.dinnerHours,
+        heroImageUrl: restaurant.heroImageUrl || publicBranding?.heroImageUrl || DEFAULT_BRANDING.heroImageUrl,
+        logoUrl: restaurant.logoUrl || publicBranding?.logoUrl || '',
+        website: restaurant.website || DEFAULT_BRANDING.website,
+      });
+    }
+  }, [user, restaurant, branch, publicBranding, publicBrandingChecked, isOwnerUser, userRole, isSuperAdminUser]);
+
+  const effectiveBranding = useMemo<PublicBrandingDoc>(() => {
+    const pubUpdatedMs = publicBranding?.updatedAt ? toDateObj(publicBranding.updatedAt).getTime() : 0;
+    const restUpdatedMs = restaurant?.updatedAt ? toDateObj(restaurant.updatedAt).getTime() : 0;
+    const branchUpdatedMs = branch?.updatedAt ? toDateObj(branch.updatedAt).getTime() : 0;
+    const preferPublic = pubUpdatedMs >= Math.max(restUpdatedMs, branchUpdatedMs) && Boolean(publicBranding);
+
+    return {
+      ...DEFAULT_BRANDING,
+      ...publicBranding,
+      restaurantName:
+        (preferPublic ? publicBranding?.restaurantName : restaurant?.name) ||
+        publicBranding?.restaurantName ||
+        restaurant?.name ||
+        DEFAULT_BRANDING.restaurantName,
+      branchLabel:
+        (preferPublic ? publicBranding?.branchLabel : branch?.name) ||
+        publicBranding?.branchLabel ||
+        branch?.name ||
+        DEFAULT_BRANDING.branchLabel,
+      tagline:
+        (preferPublic ? publicBranding?.tagline : restaurant?.tagline) ||
+        publicBranding?.tagline ||
+        restaurant?.tagline ||
+        DEFAULT_BRANDING.tagline,
+      address:
+        (preferPublic ? publicBranding?.address : branch?.address) ||
+        publicBranding?.address ||
+        branch?.address ||
+        DEFAULT_BRANDING.address,
+      phone:
+        (preferPublic ? publicBranding?.phone : branch?.phone) ||
+        publicBranding?.phone ||
+        branch?.phone ||
+        DEFAULT_BRANDING.phone,
+      lunchHours:
+        (preferPublic ? publicBranding?.lunchHours : branch?.lunchHours) ||
+        publicBranding?.lunchHours ||
+        branch?.lunchHours ||
+        DEFAULT_BRANDING.lunchHours,
+      dinnerHours:
+        (preferPublic ? publicBranding?.dinnerHours : branch?.dinnerHours) ||
+        publicBranding?.dinnerHours ||
+        branch?.dinnerHours ||
+        DEFAULT_BRANDING.dinnerHours,
+      heroImageUrl:
+        (preferPublic ? publicBranding?.heroImageUrl : restaurant?.heroImageUrl) ||
+        publicBranding?.heroImageUrl ||
+        restaurant?.heroImageUrl ||
+        DEFAULT_BRANDING.heroImageUrl,
+      logoUrl:
+        (preferPublic ? publicBranding?.logoUrl : restaurant?.logoUrl) ||
+        publicBranding?.logoUrl ||
+        restaurant?.logoUrl ||
+        '',
+    };
+  }, [publicBranding, restaurant, branch]);
+
+  useEffect(() => {
+    document.title = `${effectiveBranding.restaurantName} — Smart Restaurant Management & QR Ordering`;
+  }, [effectiveBranding.restaurantName]);
 
   const availableTabs = useMemo<NavTab[]>(() => {
     if (!user) return [];
@@ -276,7 +416,7 @@ export default function App() {
     return (
       <div className="min-h-screen bg-[#F8F9FA] flex items-center justify-center p-6">
         <div className="text-center space-y-2">
-          <div className="font-display text-xl font-bold text-zinc-900">Meera Veg</div>
+          <div className="font-display text-xl font-bold text-zinc-900">{effectiveBranding.restaurantName}</div>
           <p className="text-sm text-zinc-500">Connecting to restaurant system...</p>
         </div>
       </div>
@@ -289,21 +429,29 @@ export default function App() {
         <div className="max-w-5xl w-full mx-auto bg-white border border-zinc-200 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12">
           <div className="lg:col-span-6 relative min-h-[260px] lg:min-h-[540px] bg-zinc-900">
             <img
-              src="/src/assets/images/meera_hero_dining_1795957103348.jpg"
-              alt="Meera Veg Dining Hall, Hadapsar, Pune"
+              src={effectiveBranding.heroImageUrl || DEFAULT_BRANDING.heroImageUrl}
+              alt={`${effectiveBranding.restaurantName} — ${effectiveBranding.branchLabel}`}
               referrerPolicy="no-referrer"
               className="absolute inset-0 w-full h-full object-cover opacity-85"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-zinc-950/35 to-transparent" />
             <div className="relative h-full flex flex-col justify-end p-8 text-white">
+              {effectiveBranding.logoUrl && (
+                <img
+                  src={effectiveBranding.logoUrl}
+                  alt={effectiveBranding.restaurantName}
+                  referrerPolicy="no-referrer"
+                  className="w-12 h-12 rounded-xl object-cover border border-white/25 mb-3 bg-white"
+                />
+              )}
               <p className="text-xs font-semibold uppercase tracking-[0.2em] text-amber-300 mb-2">
-                {isQrEntry ? 'Table QR Ordering' : 'Hadapsar, Pune'}
+                {isQrEntry ? 'Table QR Ordering' : effectiveBranding.branchLabel}
               </p>
               <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight">
-                Meera Veg
+                {effectiveBranding.restaurantName}
               </h1>
               <p className="text-sm text-zinc-200 mt-2 max-w-md leading-relaxed">
-                Authentic Indian Vegetarian Dining — complete QR ordering, kitchen display, GST billing, and customer loyalty platform.
+                {effectiveBranding.tagline || DEFAULT_BRANDING.tagline}
               </p>
             </div>
           </div>
@@ -312,7 +460,7 @@ export default function App() {
             <div className="space-y-6">
               <div>
                 <h2 className="font-display text-2xl font-bold text-zinc-900">
-                  {isQrEntry ? 'Continue to Digital Menu' : 'Sign in to Restaurant Portal'}
+                  {isQrEntry ? 'Continue to Digital Menu' : `Sign in to ${effectiveBranding.restaurantName}`}
                 </h2>
                 <p className="text-sm text-zinc-500 mt-1">
                   {isQrEntry
@@ -349,15 +497,20 @@ export default function App() {
               <div className="pt-4 border-t border-zinc-100 space-y-3 text-xs text-zinc-600">
                 <div className="flex items-start gap-2.5">
                   <MapPin className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
-                  <span>Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune, Maharashtra 411028</span>
+                  <span>{effectiveBranding.address}</span>
                 </div>
-                <div className="flex items-center gap-2.5">
-                  <Phone className="w-4 h-4 text-zinc-400 shrink-0" />
-                  <span className="font-mono">+91 8481813000</span>
-                </div>
+                {effectiveBranding.phone && (
+                  <div className="flex items-center gap-2.5">
+                    <Phone className="w-4 h-4 text-zinc-400 shrink-0" />
+                    <span className="font-mono">{effectiveBranding.phone}</span>
+                  </div>
+                )}
                 <div className="flex items-center gap-2.5">
                   <Clock className="w-4 h-4 text-zinc-400 shrink-0" />
-                  <span>Lunch 7:30 AM – 3:00 PM · Dinner 5:30 PM – 11:00 PM (IST)</span>
+                  <span>
+                    Lunch {effectiveBranding.lunchHours || DEFAULT_BRANDING.lunchHours} · Dinner{' '}
+                    {effectiveBranding.dinnerHours || DEFAULT_BRANDING.dinnerHours} (IST)
+                  </span>
                 </div>
               </div>
             </div>
@@ -379,7 +532,9 @@ export default function App() {
     return (
       <div className="min-h-screen bg-[#F8F9FA] flex items-center justify-center p-6">
         <div className="bg-white border border-zinc-200 rounded-xl px-8 py-6 text-center space-y-2">
-          <div className="font-display text-lg font-semibold text-zinc-900">Loading Meera Veg Workspace</div>
+          <div className="font-display text-lg font-semibold text-zinc-900">
+            Loading {effectiveBranding.restaurantName} Workspace
+          </div>
           <p className="text-sm text-zinc-500">Verifying branch profile and role permissions...</p>
         </div>
       </div>
@@ -391,14 +546,16 @@ export default function App() {
       <div className="min-h-screen bg-[#F8F9FA] flex items-center justify-center p-6">
         <div className="max-w-lg w-full bg-white border border-zinc-200 rounded-2xl p-8 space-y-5">
           <div>
-            <h1 className="font-display text-2xl font-bold text-zinc-900">Initialize Meera Veg Branch</h1>
+            <h1 className="font-display text-2xl font-bold text-zinc-900">
+              Initialize {effectiveBranding.restaurantName} Branch
+            </h1>
             <p className="text-sm text-zinc-600 mt-1">
-              Set up the Hadapsar, Pune branch configuration, GST defaults, loyalty rules, and Tables 01–08 with unique QR codes.
+              Set up the branch configuration, GST defaults, loyalty rules, and Tables 01–08 with unique QR codes.
             </p>
           </div>
           <div className="p-4 rounded-xl bg-zinc-50 border border-zinc-200 text-xs text-zinc-600 space-y-1">
             <div>Signed in as: <span className="font-semibold text-zinc-900">{user.email}</span></div>
-            <div>Branch: Survey No 11/1, Gadital, Hadapsar, Pune 411028</div>
+            <div>Branch: {effectiveBranding.address}</div>
             <div>Initial Mode: TEST MODE (Safe staging before Live switch)</div>
           </div>
           <div className="flex items-center gap-3">
@@ -433,9 +590,17 @@ export default function App() {
       {/* Strict 3-Zone Top Bar */}
       <header className="sticky top-0 z-40 h-16 bg-white border-b border-zinc-200 print:hidden">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {effectiveBranding.logoUrl && (
+              <img
+                src={effectiveBranding.logoUrl}
+                alt={effectiveBranding.restaurantName}
+                referrerPolicy="no-referrer"
+                className="w-7 h-7 rounded-md object-cover border border-zinc-200"
+              />
+            )}
             <span className="font-display text-lg font-bold tracking-tight text-zinc-900 whitespace-nowrap">
-              Meera Veg
+              {effectiveBranding.restaurantName}
             </span>
           </div>
 
@@ -487,7 +652,7 @@ export default function App() {
                 {environment} MODE
               </span>
               <span className="text-zinc-300">·</span>
-              <span>Hadapsar, Pune</span>
+              <span>{effectiveBranding.branchLabel}</span>
               <span className="text-zinc-300">·</span>
               <span className="font-mono">{istClock} IST</span>
               <span className="text-zinc-300">·</span>
@@ -541,6 +706,7 @@ export default function App() {
             user={user}
             environment={environment}
             settings={settings}
+            branding={effectiveBranding}
             initialTableId={initialTableId}
             initialQrToken={initialQrToken}
           />
@@ -589,6 +755,7 @@ export default function App() {
             restaurant={restaurant}
             branch={branch}
             settings={settings}
+            publicBranding={effectiveBranding}
           />
         )}
 

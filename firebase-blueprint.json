@@ -10,6 +10,8 @@
         "tagline": { "type": "string", "maxLength": 200 },
         "website": { "type": "string", "maxLength": 200 },
         "officialMenuPdfUrl": { "type": "string", "maxLength": 300 },
+        "heroImageUrl": { "type": "string", "maxLength": 500 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
         "currency": { "type": "string", "enum": ["INR"] },
         "timezone": { "type": "string", "enum": ["Asia/Kolkata"] },
         "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
@@ -584,6 +586,30 @@
         "createdBy": { "type": "string", "maxLength": 128 }
       },
       "required": ["restaurantId", "branchId", "gstEnabled", "defaultGstRate", "serviceChargeRate", "loyaltyEarnPer100", "loyaltyPointValueInr", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "PublicBranding": {
+      "title": "PublicBranding",
+      "description": "Public non-PII storefront branding displayed on Sign-In and QR menu screens.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "restaurantName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "branchLabel": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "minLength": 5, "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "lunchHours": { "type": "string", "maxLength": 60 },
+        "dinnerHours": { "type": "string", "maxLength": 60 },
+        "heroImageUrl": { "type": "string", "maxLength": 500 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "website": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["ACTIVE"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "restaurantName", "branchLabel", "address", "status", "createdAt", "updatedAt", "createdBy"]
     }
   },
   "firestore": {
@@ -686,6 +712,10 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/Settings" },
       "description": "Non-secret operational configuration for GST, UPI, loyalty, and printer."
+    },
+    "/publicBranding/{brandId}": {
+      "schema": { "$ref": "#/entities/PublicBranding" },
+      "description": "Public non-PII storefront branding for Sign-In and QR menu."
     }
   }
 }
