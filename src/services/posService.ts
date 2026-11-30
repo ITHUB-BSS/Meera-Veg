@@ -151,25 +151,6 @@ export async function bootstrapMeeraVegIfNeeded(user: User): Promise<void> {
       createdBy: user.uid,
     });
 
-    batch.set(doc(db, 'publicBranding', 'default'), {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
-      restaurantName: 'Meera Veg',
-      branchLabel: 'Hadapsar, Pune',
-      tagline: 'Authentic Indian Vegetarian Dining — Gadital, Hadapsar, Pune',
-      address: 'Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune, Maharashtra 411028',
-      phone: '+91 8481813000',
-      lunchHours: '7:30 AM - 3:00 PM',
-      dinnerHours: '5:30 PM - 11:00 PM',
-      heroImageUrl: '/src/assets/images/meera_hero_dining_1795957103348.jpg',
-      logoUrl: '',
-      website: 'https://meeraveg.in/',
-      status: 'ACTIVE',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      createdBy: user.uid,
-    });
-
     // Assign OWNER role to the bootstrapping owner (Super Admin can still manage via email check)
     batch.set(doc(db, 'roles', user.uid), {
       uid: user.uid,
@@ -221,56 +202,6 @@ export async function bootstrapMeeraVegIfNeeded(user: User): Promise<void> {
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `restaurants/${RESTAURANT_ID}`);
-  }
-}
-
-export async function syncPublicBranding(params: {
-  actorUid: string;
-  restaurantName: string;
-  branchLabel: string;
-  tagline?: string;
-  address: string;
-  phone?: string;
-  lunchHours?: string;
-  dinnerHours?: string;
-  heroImageUrl?: string;
-  logoUrl?: string;
-  website?: string;
-}): Promise<void> {
-  const brandingRef = doc(db, 'publicBranding', 'default');
-  try {
-    const snap = await getDoc(brandingRef);
-    const payload = {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
-      restaurantName: params.restaurantName.trim().slice(0, 120) || 'Meera Veg',
-      branchLabel: params.branchLabel.trim().slice(0, 120) || 'Hadapsar, Pune',
-      tagline: (params.tagline || '').trim().slice(0, 200),
-      address:
-        params.address.trim().slice(0, 300) ||
-        'Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune, Maharashtra 411028',
-      phone: (params.phone || '').trim().slice(0, 20),
-      lunchHours: (params.lunchHours || '7:30 AM - 3:00 PM').trim().slice(0, 60),
-      dinnerHours: (params.dinnerHours || '5:30 PM - 11:00 PM').trim().slice(0, 60),
-      heroImageUrl:
-        (params.heroImageUrl || '').trim().slice(0, 500) ||
-        '/src/assets/images/meera_hero_dining_1795957103348.jpg',
-      logoUrl: (params.logoUrl || '').trim().slice(0, 500),
-      website: (params.website || '').trim().slice(0, 200),
-      status: 'ACTIVE' as const,
-      updatedAt: serverTimestamp(),
-    };
-    if (snap.exists()) {
-      await updateDoc(brandingRef, payload);
-    } else {
-      await setDoc(brandingRef, {
-        ...payload,
-        createdAt: serverTimestamp(),
-        createdBy: params.actorUid,
-      });
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'publicBranding/default');
   }
 }
 

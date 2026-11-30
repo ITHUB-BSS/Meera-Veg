@@ -54,8 +54,6 @@ export interface RestaurantDoc {
   tagline?: string;
   website?: string;
   officialMenuPdfUrl?: string;
-  heroImageUrl?: string;
-  logoUrl?: string;
   currency: 'INR';
   timezone: 'Asia/Kolkata';
   environment: AppEnvironment;
@@ -63,26 +61,6 @@ export interface RestaurantDoc {
   ownerUid: string;
   supportAccessGranted: boolean;
   status: 'ACTIVE' | 'INACTIVE';
-  createdAt?: unknown;
-  updatedAt?: unknown;
-  createdBy: string;
-}
-
-export interface PublicBrandingDoc {
-  id: string;
-  restaurantId: string;
-  branchId: string;
-  restaurantName: string;
-  branchLabel: string;
-  tagline?: string;
-  address: string;
-  phone?: string;
-  lunchHours?: string;
-  dinnerHours?: string;
-  heroImageUrl?: string;
-  logoUrl?: string;
-  website?: string;
-  status: 'ACTIVE';
   createdAt?: unknown;
   updatedAt?: unknown;
   createdBy: string;

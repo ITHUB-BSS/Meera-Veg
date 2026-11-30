@@ -18,7 +18,6 @@ import {
   type AppEnvironment,
   type BranchDoc,
   type DiningTableDoc,
-  type PublicBrandingDoc,
   type RestaurantDoc,
   type RoleAssignmentDoc,
   type SettingsDoc,
@@ -26,7 +25,7 @@ import {
   BRANCH_ID,
   RESTAURANT_ID,
 } from '../types';
-import { authedFetch, logAuditEvent, syncPublicBranding } from '../services/posService';
+import { authedFetch, logAuditEvent } from '../services/posService';
 
 interface AdminSettingsProps {
   user: User;
@@ -35,7 +34,6 @@ interface AdminSettingsProps {
   restaurant: RestaurantDoc | null;
   branch: BranchDoc | null;
   settings: SettingsDoc | null;
-  publicBranding?: PublicBrandingDoc | null;
 }
 
 export const AdminSettings: React.FC<AdminSettingsProps> = ({
@@ -45,28 +43,12 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   restaurant,
   branch,
   settings,
-  publicBranding,
 }) => {
   const [tables, setTables] = useState<DiningTableDoc[]>([]);
   const [roles, setRoles] = useState<RoleAssignmentDoc[]>([]);
   const [qrImages, setQrImages] = useState<Record<string, string>>({});
 
-  // Restaurant & Branch Branding forms
-  const [restaurantName, setRestaurantName] = useState(
-    restaurant?.name || publicBranding?.restaurantName || 'Meera Veg'
-  );
-  const [branchLabel, setBranchLabel] = useState(
-    branch?.name || publicBranding?.branchLabel || 'Hadapsar, Pune'
-  );
-  const [tagline, setTagline] = useState(
-    restaurant?.tagline || publicBranding?.tagline || 'Authentic Indian Vegetarian Dining — Gadital, Hadapsar, Pune'
-  );
-  const [heroImageUrl, setHeroImageUrl] = useState(
-    restaurant?.heroImageUrl || publicBranding?.heroImageUrl || '/src/assets/images/meera_hero_dining_1795957103348.jpg'
-  );
-  const [logoUrl, setLogoUrl] = useState(restaurant?.logoUrl || publicBranding?.logoUrl || '');
-  const [lunchHours, setLunchHours] = useState(branch?.lunchHours || publicBranding?.lunchHours || '7:30 AM - 3:00 PM');
-  const [dinnerHours, setDinnerHours] = useState(branch?.dinnerHours || publicBranding?.dinnerHours || '5:30 PM - 11:00 PM');
+  // Restaurant & Branch forms
   const [gstin, setGstin] = useState(restaurant?.gstin || '');
   const [branchAddress, setBranchAddress] = useState(branch?.address || '');
   const [branchPhone, setBranchPhone] = useState(branch?.phone || '');
@@ -102,23 +84,10 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   const [msg, setMsg] = useState<string>('');
 
   useEffect(() => {
-    setRestaurantName(restaurant?.name || publicBranding?.restaurantName || 'Meera Veg');
-    setBranchLabel(branch?.name || publicBranding?.branchLabel || 'Hadapsar, Pune');
-    setTagline(
-      restaurant?.tagline || publicBranding?.tagline || 'Authentic Indian Vegetarian Dining — Gadital, Hadapsar, Pune'
-    );
-    setHeroImageUrl(
-      restaurant?.heroImageUrl ||
-        publicBranding?.heroImageUrl ||
-        '/src/assets/images/meera_hero_dining_1795957103348.jpg'
-    );
-    setLogoUrl(restaurant?.logoUrl || publicBranding?.logoUrl || '');
-    setLunchHours(branch?.lunchHours || publicBranding?.lunchHours || '7:30 AM - 3:00 PM');
-    setDinnerHours(branch?.dinnerHours || publicBranding?.dinnerHours || '5:30 PM - 11:00 PM');
     setGstin(restaurant?.gstin || '');
     setSupportAccess(Boolean(restaurant?.supportAccessGranted));
-    setBranchAddress(branch?.address || publicBranding?.address || '');
-    setBranchPhone(branch?.phone || publicBranding?.phone || '');
+    setBranchAddress(branch?.address || '');
+    setBranchPhone(branch?.phone || '');
     if (settings) {
       setGstEnabled(settings.gstEnabled);
       setGstRate(String(settings.defaultGstRate));
@@ -134,7 +103,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       setInvoicePrefix(settings.invoicePrefix || 'MV-INV');
       setPrinterSize(settings.printerPaperSize || '80mm');
     }
-  }, [restaurant, branch, settings, publicBranding]);
+  }, [restaurant, branch, settings]);
 
   useEffect(() => {
     const unsubTables = onSnapshot(
@@ -194,31 +163,14 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
 
   async function saveAllConfig(e: React.FormEvent) {
     e.preventDefault();
-    const cleanRestName = restaurantName.trim() || 'Meera Veg';
-    const cleanBranchLabel = branchLabel.trim() || 'Hadapsar, Pune';
-    const cleanAddress = branchAddress.trim() || 'Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune 411028';
-    const cleanPhone = branchPhone.trim();
-    const cleanTagline = tagline.trim();
-    const cleanHero = heroImageUrl.trim() || '/src/assets/images/meera_hero_dining_1795957103348.jpg';
-    const cleanLogo = logoUrl.trim();
-    const cleanLunch = lunchHours.trim() || '7:30 AM - 3:00 PM';
-    const cleanDinner = dinnerHours.trim() || '5:30 PM - 11:00 PM';
-
     await updateDoc(doc(db, 'restaurants', RESTAURANT_ID), {
-      name: cleanRestName,
-      tagline: cleanTagline,
-      heroImageUrl: cleanHero,
-      logoUrl: cleanLogo,
       gstin: gstin.trim(),
       supportAccessGranted: supportAccess,
       updatedAt: serverTimestamp(),
     });
     await updateDoc(doc(db, 'branches', BRANCH_ID), {
-      name: cleanBranchLabel,
-      address: cleanAddress,
-      phone: cleanPhone,
-      lunchHours: cleanLunch,
-      dinnerHours: cleanDinner,
+      address: branchAddress.trim(),
+      phone: branchPhone.trim(),
       updatedAt: serverTimestamp(),
     });
     await updateDoc(doc(db, 'settings', 'default'), {
@@ -237,19 +189,6 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       printerPaperSize: printerSize,
       updatedAt: serverTimestamp(),
     });
-    await syncPublicBranding({
-      actorUid: user.uid,
-      restaurantName: cleanRestName,
-      branchLabel: cleanBranchLabel,
-      tagline: cleanTagline,
-      address: cleanAddress,
-      phone: cleanPhone,
-      lunchHours: cleanLunch,
-      dinnerHours: cleanDinner,
-      heroImageUrl: cleanHero,
-      logoUrl: cleanLogo,
-      website: restaurant?.website || 'https://meeraveg.in/',
-    });
     await logAuditEvent({
       environment,
       actorUid: user.uid,
@@ -258,9 +197,9 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       action: 'UPDATE_RESTAURANT_SETTINGS',
       entityType: 'settings',
       entityId: 'default',
-      summary: `Updated Sign-In branding (${cleanRestName}), GST, Direct UPI, Loyalty, Invoice, and Branch configuration.`,
+      summary: 'Updated GST, Direct UPI, Loyalty, Invoice, and Branch configuration.',
     });
-    setMsg('Restaurant branding and settings saved to Firebase (Sign-In screen updated).');
+    setMsg('Restaurant settings saved successfully.');
   }
 
   async function toggleEnvironment(nextEnv: AppEnvironment) {
@@ -373,89 +312,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
 
       {/* Main Restaurant Settings Form */}
       <form onSubmit={saveAllConfig} className="bg-white border border-zinc-200 rounded-xl p-6 space-y-6">
-        <div className="space-y-4">
-          <div>
-            <h2 className="font-display text-base font-semibold text-zinc-900">
-              Restaurant &amp; Sign-In Page Branding
-            </h2>
-            <p className="text-xs text-zinc-500">
-              Synced to Firestore (`restaurants`, `branches`, and `publicBranding/default`) so the Sign-In portal and QR menu reflect your live brand.
-            </p>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            <div>
-              <label className="block text-xs font-medium text-zinc-700 mb-1">Restaurant Name</label>
-              <input
-                type="text"
-                required
-                value={restaurantName}
-                onChange={(e) => setRestaurantName(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-zinc-700 mb-1">Branch / City Label</label>
-              <input
-                type="text"
-                required
-                value={branchLabel}
-                onChange={(e) => setBranchLabel(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-zinc-700 mb-1">Tagline</label>
-              <input
-                type="text"
-                value={tagline}
-                onChange={(e) => setTagline(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-zinc-700 mb-1">Sign-In Hero Image URL</label>
-              <input
-                type="text"
-                value={heroImageUrl}
-                onChange={(e) => setHeroImageUrl(e.target.value)}
-                placeholder="/src/assets/images/meera_hero_dining_1795957103348.jpg"
-                className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-zinc-700 mb-1">Logo Image URL (Optional)</label>
-              <input
-                type="text"
-                value={logoUrl}
-                onChange={(e) => setLogoUrl(e.target.value)}
-                placeholder="https://..."
-                className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg font-mono"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1">Lunch Hours</label>
-                <input
-                  type="text"
-                  value={lunchHours}
-                  onChange={(e) => setLunchHours(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1">Dinner Hours</label>
-                <input
-                  type="text"
-                  value={dinnerHours}
-                  onChange={(e) => setDinnerHours(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 pt-4 border-t border-zinc-100">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           <div>
             <label className="block text-xs font-medium text-zinc-700 mb-1">Branch Address</label>
             <input
