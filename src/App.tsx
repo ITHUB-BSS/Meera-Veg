@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { doc, getDoc, onSnapshot } from 'firebase/firestore';
-import { Clock, LogOut, MapPin, Phone, ShieldCheck, Sparkles, UtensilsCrossed } from 'lucide-react';
+import { Bell, Clock, LogOut, MapPin, Phone, ShieldCheck, Sparkles, UtensilsCrossed } from 'lucide-react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 import {
   type AppEnvironment,
@@ -24,6 +24,7 @@ import { CustomersLoyalty } from './components/CustomersLoyalty';
 import { OwnerAnalytics } from './components/OwnerAnalytics';
 import { AdminSettings } from './components/AdminSettings';
 import { SuperAdminConsole } from './components/SuperAdminConsole';
+import { RoleAutoPopupCenter } from './components/RoleAutoPopupCenter';
 
 type ActiveModule =
   | 'MANAGER_FLOOR'
@@ -66,6 +67,7 @@ export default function App() {
     isQrEntry ? 'CUSTOMER_PORTAL' : 'MANAGER_FLOOR'
   );
   const [billingTargetTableId, setBillingTargetTableId] = useState<string | undefined>(undefined);
+  const [briefingOpenSignal, setBriefingOpenSignal] = useState(0);
   const [istClock, setIstClock] = useState(() => formatDateTimeIST(new Date()));
 
   useEffect(() => {
@@ -461,7 +463,15 @@ export default function App() {
             </nav>
           )}
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setBriefingOpenSignal((s) => s + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#1B4D3E] bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              <span>{showStaffShell && activeModule !== 'CUSTOMER_PORTAL' ? 'Work Briefing' : 'Orders & Offers'}</span>
+            </button>
             <button
               type="button"
               onClick={handleSignOut}
@@ -596,6 +606,22 @@ export default function App() {
           <SuperAdminConsole environment={environment} restaurant={restaurant} />
         )}
       </main>
+
+      <RoleAutoPopupCenter
+        user={user}
+        userRole={userRole}
+        isOwnerUser={isOwnerUser}
+        isSuperAdminUser={isSuperAdminUser}
+        activeModule={activeModule}
+        environment={environment}
+        restaurant={restaurant}
+        settings={settings}
+        briefingOpenSignal={briefingOpenSignal}
+        onNavigateModule={(mod, targetTableId) => {
+          if (targetTableId) setBillingTargetTableId(targetTableId);
+          setActiveModule(mod as ActiveModule);
+        }}
+      />
     </div>
   );
 }

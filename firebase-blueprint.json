@@ -429,12 +429,15 @@
     },
     "Discount": {
       "title": "Discount",
-      "description": "Authorized discount rules and applied discount records.",
+      "description": "Authorized discount rules, promotional offers, and applied discount records.",
       "type": "object",
       "properties": {
         "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
         "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
         "name": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 240 },
+        "promoCode": { "type": "string", "maxLength": 32 },
+        "minOrderAmount": { "type": "number" },
         "type": { "type": "string", "enum": ["PERCENTAGE", "FLAT"] },
         "value": { "type": "number" },
         "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },

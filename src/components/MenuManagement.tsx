@@ -12,10 +12,11 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { CheckCircle2, FileText, Plus, Trash2, Upload } from 'lucide-react';
+import { CheckCircle2, FileText, Gift, Plus, Trash2, Upload } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   type AppEnvironment,
+  type DiscountDoc,
   type MenuCategoryDoc,
   type MenuItemDoc,
   type UserRole,
@@ -56,7 +57,8 @@ const IMAGE_PRESETS = [
 export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, environment }) => {
   const [categories, setCategories] = useState<MenuCategoryDoc[]>([]);
   const [items, setItems] = useState<MenuItemDoc[]>([]);
-  const [activeTab, setActiveTab] = useState<'LIVE_MENU' | 'PDF_IMPORT'>('PDF_IMPORT');
+  const [offers, setOffers] = useState<DiscountDoc[]>([]);
+  const [activeTab, setActiveTab] = useState<'LIVE_MENU' | 'PDF_IMPORT' | 'OFFERS'>('PDF_IMPORT');
 
   // PDF Import & Verification state
   const [importing, setImporting] = useState(false);
@@ -83,6 +85,14 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
     prepInstructions: '',
     variantsText: '',
     addonsText: '',
+  });
+  const [offerForm, setOfferForm] = useState({
+    name: '',
+    type: 'PERCENTAGE' as 'PERCENTAGE' | 'FLAT',
+    value: '10',
+    promoCode: '',
+    minOrderAmount: '0',
+    description: '',
   });
   const [statusMsg, setStatusMsg] = useState<{
     type: 'success' | 'error';
@@ -115,9 +125,19 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
       (err) => handleFirestoreError(err, OperationType.LIST, 'menuItems')
     );
 
+    const offersQ = query(collection(db, 'discounts'), where('restaurantId', '==', RESTAURANT_ID));
+    const unsubOffers = onSnapshot(
+      offersQ,
+      (snap) => {
+        setOffers(snap.docs.map((d) => ({ id: d.id, ...d.data() } as DiscountDoc)));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'discounts')
+    );
+
     return () => {
       unsubCat();
       unsubItems();
+      unsubOffers();
     };
   }, [itemForm.categoryId]);
 
@@ -397,6 +417,15 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
             }`}
           >
             Live Menu ({items.length} items)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('OFFERS')}
+            className={`px-4 py-2 text-xs font-medium rounded-md transition-colors ${
+              activeTab === 'OFFERS' ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-600'
+            }`}
+          >
+            Offers &amp; Discounts ({offers.filter((o) => o.status === 'ACTIVE').length})
           </button>
         </div>
       </div>
@@ -775,6 +804,187 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'OFFERS' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-4 bg-white border border-zinc-200 rounded-xl p-5">
+            <div className="flex items-center gap-2 mb-3">
+              <Gift className="w-4 h-4 text-emerald-800" />
+              <h3 className="font-display text-sm font-semibold text-zinc-900">
+                Publish New Customer Offer
+              </h3>
+            </div>
+            <p className="text-xs text-zinc-500 mb-4">
+              Active offers appear immediately in customer login popups and the digital menu.
+            </p>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!offerForm.name.trim()) return;
+                const offerId = `OFFER-${Date.now().toString(36).toUpperCase()}`;
+                await setDoc(doc(db, 'discounts', offerId), {
+                  restaurantId: RESTAURANT_ID,
+                  branchId: BRANCH_ID,
+                  name: offerForm.name.trim(),
+                  type: offerForm.type,
+                  value: Number(offerForm.value || 0),
+                  promoCode: offerForm.promoCode.trim().toUpperCase(),
+                  minOrderAmount: Number(offerForm.minOrderAmount || 0),
+                  description: offerForm.description.trim(),
+                  status: 'ACTIVE',
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                  createdBy: user.uid,
+                });
+                await logAuditEvent({
+                  environment,
+                  actorUid: user.uid,
+                  actorEmail: user.email || '',
+                  actorRole: userRole,
+                  action: 'PUBLISH_OFFER',
+                  entityType: 'discount',
+                  entityId: offerId,
+                  summary: `Published live offer "${offerForm.name.trim()}" (${offerForm.type} ${offerForm.value}).`,
+                });
+                setOfferForm({
+                  name: '',
+                  type: 'PERCENTAGE',
+                  value: '10',
+                  promoCode: '',
+                  minOrderAmount: '0',
+                  description: '',
+                });
+                setStatusMsg({
+                  type: 'success',
+                  text: 'Offer published! Logged-in customers will see an automatic offer popup.',
+                });
+              }}
+              className="space-y-3"
+            >
+              <input
+                type="text"
+                required
+                value={offerForm.name}
+                onChange={(e) => setOfferForm((p) => ({ ...p, name: e.target.value }))}
+                placeholder="Offer Title (e.g. Weekend Family Feast)"
+                className="w-full px-3 py-2 text-xs border border-zinc-200 rounded-lg"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={offerForm.type}
+                  onChange={(e) =>
+                    setOfferForm((p) => ({ ...p, type: e.target.value as 'PERCENTAGE' | 'FLAT' }))
+                  }
+                  className="px-3 py-2 text-xs border border-zinc-200 rounded-lg"
+                >
+                  <option value="PERCENTAGE">Percentage (%)</option>
+                  <option value="FLAT">Flat INR (₹)</option>
+                </select>
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  step="0.5"
+                  value={offerForm.value}
+                  onChange={(e) => setOfferForm((p) => ({ ...p, value: e.target.value }))}
+                  placeholder="Value"
+                  className="px-3 py-2 text-xs border border-zinc-200 rounded-lg font-mono"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={offerForm.promoCode}
+                  onChange={(e) => setOfferForm((p) => ({ ...p, promoCode: e.target.value }))}
+                  placeholder="Promo Code (e.g. MEERA10)"
+                  className="px-3 py-2 text-xs border border-zinc-200 rounded-lg font-mono uppercase"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  value={offerForm.minOrderAmount}
+                  onChange={(e) => setOfferForm((p) => ({ ...p, minOrderAmount: e.target.value }))}
+                  placeholder="Min Bill ₹"
+                  className="px-3 py-2 text-xs border border-zinc-200 rounded-lg font-mono"
+                />
+              </div>
+              <textarea
+                rows={2}
+                value={offerForm.description}
+                onChange={(e) => setOfferForm((p) => ({ ...p, description: e.target.value }))}
+                placeholder="Offer terms / description for guests..."
+                className="w-full px-3 py-2 text-xs border border-zinc-200 rounded-lg"
+              />
+              <button
+                type="submit"
+                className="w-full min-h-[40px] bg-emerald-800 text-white text-xs font-semibold rounded-lg hover:bg-emerald-900"
+              >
+                Publish Offer Now
+              </button>
+            </form>
+          </div>
+
+          <div className="lg:col-span-8 bg-white border border-zinc-200 rounded-xl p-6">
+            <h3 className="font-display text-base font-semibold text-zinc-900 mb-4">
+              Restaurant Offers &amp; Discounts ({offers.length})
+            </h3>
+            {offers.length === 0 ? (
+              <p className="text-sm text-zinc-500 py-8 text-center">
+                No promotional offers created yet. Publish an offer on the left to notify customers live.
+              </p>
+            ) : (
+              <div className="divide-y divide-zinc-100">
+                {offers.map((offer) => (
+                  <div key={offer.id} className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-semibold text-zinc-900">
+                        {offer.name}{' '}
+                        <span className="font-mono text-emerald-800">
+                          ({offer.type === 'PERCENTAGE' ? `${offer.value}% OFF` : `${formatInr(offer.value)} OFF`})
+                        </span>
+                      </div>
+                      {offer.description && <p className="text-xs text-zinc-600 mt-0.5">{offer.description}</p>}
+                      <p className="text-[11px] text-zinc-500 mt-0.5 font-mono">
+                        {offer.promoCode ? `Code: ${offer.promoCode} · ` : ''}
+                        {Number(offer.minOrderAmount || 0) > 0
+                          ? `Min Order: ${formatInr(offer.minOrderAmount)}`
+                          : 'No minimum order'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateDoc(doc(db, 'discounts', offer.id), {
+                            status: offer.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE',
+                            updatedAt: serverTimestamp(),
+                          })
+                        }
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                          offer.status === 'ACTIVE'
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : 'bg-zinc-100 text-zinc-600 border border-zinc-200'
+                        }`}
+                      >
+                        {offer.status === 'ACTIVE' ? 'Active' : 'Paused'}
+                      </button>
+                      {userRole === 'OWNER' && (
+                        <button
+                          type="button"
+                          onClick={() => void deleteDoc(doc(db, 'discounts', offer.id))}
+                          className="p-1.5 text-zinc-400 hover:text-red-600"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>

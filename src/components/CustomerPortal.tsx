@@ -16,6 +16,7 @@ import {
   Bell,
   CheckCircle2,
   Droplets,
+  Gift,
   Minus,
   Plus,
   Receipt,
@@ -31,6 +32,7 @@ import {
   type BillDoc,
   type CustomerDoc,
   type DiningTableDoc,
+  type DiscountDoc,
   type LoyaltyAccountDoc,
   type MenuCategoryDoc,
   type MenuItemDoc,
@@ -103,6 +105,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
   const [sessionOrders, setSessionOrders] = useState<OrderDoc[]>([]);
   const [sessionBill, setSessionBill] = useState<BillDoc | null>(null);
+  const [activeOffers, setActiveOffers] = useState<DiscountDoc[]>([]);
   const [activeTab, setActiveTab] = useState<'MENU' | 'ORDERS' | 'LOYALTY'>('MENU');
   const [submitting, setSubmitting] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -218,9 +221,23 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       (err) => handleFirestoreError(err, OperationType.LIST, 'menuItems')
     );
 
+    const offersQ = query(
+      collection(db, 'discounts'),
+      where('restaurantId', '==', RESTAURANT_ID),
+      where('status', '==', 'ACTIVE')
+    );
+    const unsubOffers = onSnapshot(
+      offersQ,
+      (snap) => {
+        setActiveOffers(snap.docs.map((d) => ({ id: d.id, ...d.data() } as DiscountDoc)));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'discounts')
+    );
+
     return () => {
       unsubCat();
       unsubItems();
+      unsubOffers();
     };
   }, []);
 
@@ -695,6 +712,31 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
           {activeTab === 'MENU' && (
             <>
+              {activeOffers.length > 0 && (
+                <div className="mb-5 grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {activeOffers.map((offer) => (
+                    <div
+                      key={offer.id}
+                      className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/70 flex items-center gap-3"
+                    >
+                      <Gift className="w-5 h-5 text-emerald-800 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-zinc-900">
+                          {offer.name} ·{' '}
+                          <span className="font-mono text-emerald-800">
+                            {offer.type === 'PERCENTAGE' ? `${offer.value}% OFF` : `${formatInr(offer.value)} OFF`}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-zinc-600 truncate">
+                          {offer.promoCode ? `Code: ${offer.promoCode} · ` : ''}
+                          {offer.description || 'Ask cashier or mention code during billing'}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {/* Search & Category Bar */}
               <div className="flex flex-col sm:flex-row gap-3 mb-6">
                 <div className="relative flex-1">

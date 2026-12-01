@@ -102,7 +102,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [livePopupOrder, setLivePopupOrder] = useState<OrderDoc | null>(null);
   const knownOrderIds = useRef<Set<string>>(new Set());
   const initialOrdersLoaded = useRef(false);
 
@@ -144,9 +143,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
         if (initialOrdersLoaded.current) {
           const brandNew = list.find((o) => o.status === 'NEW' && !knownOrderIds.current.has(o.id));
-          if (brandNew) {
-            setLivePopupOrder(brandNew);
-            if (soundEnabled) playNotificationChime();
+          if (brandNew && soundEnabled) {
+            playNotificationChime();
           }
         }
         list.forEach((o) => knownOrderIds.current.add(o.id));
@@ -365,52 +363,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-8">
-      {/* Live New Order Popup */}
-      {livePopupOrder && (
-        <div className="fixed bottom-5 right-5 z-50 max-w-sm w-full bg-zinc-900 text-white rounded-2xl p-5 shadow-2xl border border-zinc-700">
-          <div className="flex items-start justify-between gap-3 mb-2">
-            <div>
-              <p className="text-xs text-sky-300 font-semibold uppercase tracking-wide">
-                New QR Order Received
-              </p>
-              <h3 className="font-display text-lg font-bold">
-                Table {livePopupOrder.tableNumber} · {livePopupOrder.orderNumber}
-              </h3>
-            </div>
-            <button
-              type="button"
-              onClick={() => setLivePopupOrder(null)}
-              className="p-1 text-zinc-400 hover:text-white"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <p className="text-xs text-zinc-300 mb-3">
-            {livePopupOrder.customerName} · {livePopupOrder.itemCount} item(s) ·{' '}
-            <span className="font-mono font-semibold text-white">{formatInr(livePopupOrder.subtotal)}</span>
-          </p>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                void handleOrderAction(livePopupOrder, 'ACCEPTED');
-                setLivePopupOrder(null);
-              }}
-              className="flex-1 min-h-[38px] bg-emerald-600 text-white text-xs font-semibold rounded-lg hover:bg-emerald-500"
-            >
-              Accept Order
-            </button>
-            <button
-              type="button"
-              onClick={() => setLivePopupOrder(null)}
-              className="min-h-[38px] px-3 bg-zinc-800 text-zinc-200 text-xs rounded-lg hover:bg-zinc-700"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Header & Sound Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>

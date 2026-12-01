@@ -446,10 +446,13 @@ service cloud.firestore {
 
     function isValidDiscount(data) {
       return data.keys().hasAll(['restaurantId', 'branchId', 'name', 'type', 'value', 'status', 'createdAt', 'updatedAt', 'createdBy'])
-        && data.keys().hasOnly(['restaurantId', 'branchId', 'name', 'type', 'value', 'status', 'createdAt', 'updatedAt', 'createdBy'])
+        && data.keys().hasOnly(['restaurantId', 'branchId', 'name', 'description', 'promoCode', 'minOrderAmount', 'type', 'value', 'status', 'createdAt', 'updatedAt', 'createdBy'])
         && isValidId(data.restaurantId)
         && isValidId(data.branchId)
         && isValidString(data.name, 1, 100)
+        && isValidOptString(data, 'description', 240)
+        && isValidOptString(data, 'promoCode', 32)
+        && (!('minOrderAmount' in data) || (data.minOrderAmount is number && data.minOrderAmount >= 0))
         && data.type in ['PERCENTAGE', 'FLAT']
         && data.value is number && data.value >= 0
         && data.status in ['ACTIVE', 'INACTIVE']
@@ -846,8 +849,8 @@ service cloud.firestore {
     }
 
     match /discounts/{discountId} {
-      allow get: if isVerifiedUser() && isValidId(discountId) && isFrontOffice();
-      allow list: if isVerifiedUser() && existing().restaurantId == 'meera-veg-hadapsar' && isFrontOffice();
+      allow get: if isVerifiedUser() && isValidId(discountId) && (existing().status == 'ACTIVE' || isFrontOffice());
+      allow list: if isVerifiedUser() && existing().restaurantId == 'meera-veg-hadapsar' && (existing().status == 'ACTIVE' || isFrontOffice());
       allow create: if isVerifiedUser() && isValidId(discountId) && isValidDiscount(incoming()) && isValidCreateTimestamps(incoming())
         && (isOwner() || isManager());
       allow update: if isVerifiedUser() && isValidId(discountId) && isValidDiscount(incoming()) && isValidUpdateTimestamps(incoming())

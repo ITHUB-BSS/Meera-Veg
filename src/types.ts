@@ -373,6 +373,22 @@ export interface LoyaltyTransactionDoc {
   createdBy: string;
 }
 
+export interface DiscountDoc {
+  id: string;
+  restaurantId: string;
+  branchId: string;
+  name: string;
+  description?: string;
+  promoCode?: string;
+  minOrderAmount?: number;
+  type: 'PERCENTAGE' | 'FLAT';
+  value: number;
+  status: 'ACTIVE' | 'INACTIVE';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  createdBy: string;
+}
+
 export interface RefundDoc {
   id: string;
   restaurantId: string;
