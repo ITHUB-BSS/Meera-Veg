@@ -69,6 +69,23 @@ function resolveDishImage(item: MenuItemDoc): string | null {
   return found ? found.src : null;
 }
 
+function toTimestampMs(val: unknown): number {
+  if (!val) return 0;
+  if (
+    typeof val === 'object' &&
+    val !== null &&
+    'toMillis' in val &&
+    typeof (val as { toMillis: () => number }).toMillis === 'function'
+  ) {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  if (typeof val === 'string' || typeof val === 'number') {
+    const t = new Date(val).getTime();
+    return Number.isNaN(t) ? 0 : t;
+  }
+  return 0;
+}
+
 export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   user,
   environment,
@@ -110,14 +127,12 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Load selected table via QR validation
+  // Listen to selected table via real-time QR validation
   useEffect(() => {
-    let active = true;
-    async function loadTable() {
-      setTableError('');
-      try {
-        const snap = await getDoc(doc(db, 'tables', tableId));
-        if (!active) return;
+    setTableError('');
+    const unsubTable = onSnapshot(
+      doc(db, 'tables', tableId),
+      (snap) => {
         if (!snap.exists()) {
           setTableError(`Table "${tableId}" was not found. Please scan a valid Meera Veg table QR code.`);
           setActiveTable(null);
@@ -135,18 +150,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           return;
         }
         setActiveTable(data);
-        if (!qrTokenInput) setQrTokenInput(data.qrToken);
-      } catch (err) {
-        if (active) {
-          setTableError(err instanceof Error ? err.message : 'Unable to validate table QR code.');
-        }
+        setQrTokenInput((prev) => prev || data.qrToken);
+      },
+      (err) => {
+        setTableError(err instanceof Error ? err.message : 'Unable to validate table QR code.');
       }
-    }
-    void loadTable();
+    );
     return () => {
-      active = false;
+      unsubTable();
     };
-  }, [tableId, initialQrToken, qrTokenInput]);
+  }, [tableId, initialQrToken]);
 
   // Listen to customer's own profile & loyalty account
   useEffect(() => {
@@ -270,7 +283,18 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       (snap) => {
         const matching = snap.docs
           .map((d) => ({ id: d.id, ...d.data() } as BillDoc))
-          .filter((b) => b.environment === environment && (!activeTable?.activeSessionId || b.sessionId === activeTable.activeSessionId));
+          .filter(
+            (b) =>
+              b.environment === environment &&
+              (!activeTable?.activeSessionId || b.sessionId === activeTable.activeSessionId)
+          )
+          .sort((a, b) => {
+            const timeDiff =
+              Math.max(toTimestampMs(b.updatedAt), toTimestampMs(b.createdAt)) -
+              Math.max(toTimestampMs(a.updatedAt), toTimestampMs(a.createdAt));
+            if (timeDiff !== 0) return timeDiff;
+            return String(b.invoiceNumber).localeCompare(String(a.invoiceNumber));
+          });
         setSessionBill(matching[0] || null);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'bills')
@@ -281,6 +305,36 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       unsubBill();
     };
   }, [user.uid, environment, activeTable?.activeSessionId]);
+
+  const isCurrentTableSessionBill = Boolean(
+    sessionBill && activeTable?.activeSessionId && sessionBill.sessionId === activeTable.activeSessionId
+  );
+
+  const hasUnbilledSessionOrders = useMemo(() => {
+    if (!sessionBill || !activeTable?.activeSessionId) return false;
+    if (sessionBill.sessionId !== activeTable.activeSessionId) return false;
+    const billedOrderIds = new Set(sessionBill.orderIds || []);
+    return sessionOrders.some(
+      (o) =>
+        o.sessionId === activeTable.activeSessionId &&
+        o.status !== 'CANCELLED' &&
+        !billedOrderIds.has(o.orderNumber) &&
+        !billedOrderIds.has(o.id)
+    );
+  }, [sessionBill, activeTable?.activeSessionId, sessionOrders]);
+
+  const isSessionBillPaid = Boolean(
+    sessionBill &&
+      sessionBill.status === 'PAID' &&
+      Number(sessionBill.outstandingBalance || 0) <= 0 &&
+      !hasUnbilledSessionOrders
+  );
+
+  const isSessionBillRefunded = Boolean(
+    sessionBill && sessionBill.status === 'REFUNDED' && !hasUnbilledSessionOrders
+  );
+
+  const isSessionBillSettled = isSessionBillPaid || isSessionBillRefunded;
 
   const filteredItems = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
@@ -447,6 +501,20 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
   async function sendServiceRequest(reqType: 'WAITER' | 'WATER' | 'BILL') {
     if (!activeTable) return;
+    if (reqType === 'BILL' && !activeTable.activeSessionId) {
+      setFeedbackMsg({
+        type: 'error',
+        text: 'No active order on this table yet. Please submit an order before requesting the bill.',
+      });
+      return;
+    }
+    if (reqType === 'BILL' && isCurrentTableSessionBill && isSessionBillSettled) {
+      setFeedbackMsg({
+        type: 'success',
+        text: `Invoice ${sessionBill?.invoiceNumber || ''} is already paid and settled.`,
+      });
+      return;
+    }
     const notifId = `NTF-${Date.now().toString(36).toUpperCase()}`;
     const labelMap = {
       WAITER: 'Waiter Assistance Requested',
@@ -573,11 +641,24 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             <button
               type="button"
               onClick={() => void sendServiceRequest('BILL')}
-              disabled={!activeTable}
-              className="min-h-[44px] flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-lg border border-zinc-200 text-xs font-medium text-zinc-700 hover:bg-zinc-50 transition-colors disabled:opacity-50"
+              disabled={!activeTable || (isCurrentTableSessionBill && isSessionBillSettled)}
+              className={`min-h-[44px] flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-lg border text-xs font-medium transition-colors disabled:opacity-60 ${
+                isCurrentTableSessionBill && isSessionBillSettled
+                  ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
+                  : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'
+              }`}
             >
-              <Receipt className="w-4 h-4 text-emerald-700" />
-              <span>Bill</span>
+              {isCurrentTableSessionBill && isSessionBillSettled ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                  <span>Bill Settled</span>
+                </>
+              ) : (
+                <>
+                  <Receipt className="w-4 h-4 text-emerald-700" />
+                  <span>Bill</span>
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -873,23 +954,69 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           {activeTab === 'ORDERS' && (
             <div className="space-y-4">
               {sessionBill && (
-                <div className="bg-white border border-zinc-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+                <div
+                  className={`rounded-xl p-5 flex flex-wrap items-center justify-between gap-4 border ${
+                    isSessionBillSettled
+                      ? 'bg-emerald-50/70 border-emerald-200'
+                      : 'bg-white border-zinc-200'
+                  }`}
+                >
                   <div>
-                    <p className="text-xs text-zinc-500">Current Table Invoice · {sessionBill.invoiceNumber}</p>
+                    <p className="text-xs text-zinc-600">
+                      {isCurrentTableSessionBill ? 'Current Table Invoice' : 'Latest Table Invoice'} ·{' '}
+                      <span className="font-mono">{sessionBill.invoiceNumber}</span>
+                    </p>
                     <p className="font-display text-lg font-bold text-zinc-900 mt-0.5">
-                      Total Payable: <span className="font-mono">{formatInr(sessionBill.totalPayable)}</span>
+                      {isSessionBillPaid ? (
+                        <>
+                          Paid in Full:{' '}
+                          <span className="font-mono text-emerald-800">
+                            {formatInr(sessionBill.verifiedPaidAmount || sessionBill.totalPayable)}
+                          </span>
+                        </>
+                      ) : isSessionBillRefunded ? (
+                        <>
+                          Refunded:{' '}
+                          <span className="font-mono text-zinc-900">
+                            {formatInr(sessionBill.refundedAmount || sessionBill.totalPayable)}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          Total Payable: <span className="font-mono">{formatInr(sessionBill.totalPayable)}</span>
+                        </>
+                      )}
                     </p>
                     <p className="text-xs text-zinc-600 mt-0.5">
-                      Status: {sessionBill.status} · Outstanding: {formatInr(sessionBill.outstandingBalance)}
+                      Status: <span className="font-semibold">{sessionBill.status.replace('_', ' ')}</span> · Outstanding:{' '}
+                      <span className="font-mono">{formatInr(sessionBill.outstandingBalance)}</span>
+                      {Number(sessionBill.loyaltyPointsCredited || 0) > 0 && (
+                        <span className="text-emerald-800 font-medium">
+                          {' '}
+                          · +{sessionBill.loyaltyPointsCredited} loyalty pts credited
+                        </span>
+                      )}
                     </p>
+                    {hasUnbilledSessionOrders && (
+                      <p className="text-xs text-amber-800 mt-1">
+                        New items have been added after this invoice. Request settlement for the updated bill.
+                      </p>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void sendServiceRequest('BILL')}
-                    className="min-h-[44px] px-4 py-2 bg-zinc-900 text-white text-xs font-medium rounded-lg hover:bg-zinc-800 transition-colors"
-                  >
-                    Request Cashier for Settlement
-                  </button>
+                  {isSessionBillSettled ? (
+                    <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold">
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{isSessionBillRefunded ? 'Invoice Refunded' : 'Invoice Paid · Settled'}</span>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void sendServiceRequest('BILL')}
+                      className="min-h-[44px] px-4 py-2 bg-zinc-900 text-white text-xs font-medium rounded-lg hover:bg-zinc-800 transition-colors"
+                    >
+                      Request Cashier for Settlement
+                    </button>
+                  )}
                 </div>
               )}
 

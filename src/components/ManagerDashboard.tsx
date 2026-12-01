@@ -36,6 +36,8 @@ import {
   closeTableSessionAfterSettlement,
   mergeTableSessions,
   placeTableOrder,
+  resetStaleTableToAvailable,
+  resolveTableServiceRequest,
   transferTableSession,
   updateOrderStatus,
 } from '../services/posService';
@@ -243,22 +245,90 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     );
   }, [orders, searchQuery]);
 
+  const liveSelectedTable = useMemo(() => {
+    if (!selectedTable) return null;
+    return tables.find((t) => t.id === selectedTable.id) || selectedTable;
+  }, [selectedTable, tables]);
+
+  const tablesWithPendingRequests = useMemo(() => {
+    return tables.filter((t) => t.serviceRequest && t.serviceRequest !== 'NONE');
+  }, [tables]);
+
   const selectedTableOrders = useMemo(() => {
-    if (!selectedTable?.activeSessionId) return [];
-    return orders.filter((o) => o.sessionId === selectedTable.activeSessionId);
-  }, [orders, selectedTable]);
+    if (!liveSelectedTable?.activeSessionId) return [];
+    return orders.filter((o) => o.sessionId === liveSelectedTable.activeSessionId);
+  }, [orders, liveSelectedTable]);
 
   const selectedTableBill = useMemo(() => {
-    if (!selectedTable?.activeSessionId) return null;
-    return bills.find((b) => b.sessionId === selectedTable.activeSessionId) || null;
-  }, [bills, selectedTable]);
+    if (!liveSelectedTable?.activeSessionId) return null;
+    return bills.find((b) => b.sessionId === liveSelectedTable.activeSessionId) || null;
+  }, [bills, liveSelectedTable]);
 
-  async function acknowledgeNotification(notifId: string) {
-    await updateDoc(doc(db, 'notifications', notifId), {
-      isRead: true,
-      status: 'ACKNOWLEDGED',
-      updatedAt: serverTimestamp(),
-    });
+  async function acknowledgeNotification(notif: NotificationDoc) {
+    try {
+      const isServiceReq =
+        notif.type === 'BILL_REQUEST' || notif.type === 'WAITER_CALL' || notif.type === 'WATER_REQUEST';
+      if (isServiceReq && notif.tableId) {
+        await resolveTableServiceRequest({
+          tableId: notif.tableId,
+          requestType: notif.type,
+          notificationId: notif.id,
+          actor: user,
+          actorRole: userRole,
+          environment,
+        });
+      } else {
+        await updateDoc(doc(db, 'notifications', notif.id), {
+          isRead: true,
+          status: 'ACKNOWLEDGED',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      setActionMessage({ type: 'success', text: `Resolved alert: ${notif.title}` });
+    } catch (err) {
+      setActionMessage({ type: 'error', text: err instanceof Error ? err.message : 'Unable to clear alert.' });
+    }
+  }
+
+  async function handleResolveTableRequest(table: DiningTableDoc) {
+    setActionMessage(null);
+    try {
+      await resolveTableServiceRequest({
+        tableId: table.id,
+        tableLabel: table.label,
+        requestType: table.serviceRequest,
+        actor: user,
+        actorRole: userRole,
+        environment,
+      });
+      setActionMessage({ type: 'success', text: `Cleared Request: ${table.serviceRequest} on ${table.label}.` });
+    } catch (err) {
+      setActionMessage({ type: 'error', text: err instanceof Error ? err.message : 'Failed to clear table request.' });
+    }
+  }
+
+  async function handleResetTable(table: DiningTableDoc, revertToServedOnly = false) {
+    setActionMessage(null);
+    try {
+      await resetStaleTableToAvailable({
+        table,
+        actor: user,
+        actorRole: userRole,
+        environment,
+        revertToServedOnly,
+      });
+      if (!revertToServedOnly) {
+        setSelectedTable(null);
+      }
+      setActionMessage({
+        type: 'success',
+        text: revertToServedOnly
+          ? `${table.label} returned to Served status.`
+          : `${table.label} reset to Available.`,
+      });
+    } catch (err) {
+      setActionMessage({ type: 'error', text: err instanceof Error ? err.message : 'Unable to reset table.' });
+    }
   }
 
   async function handleOrderAction(order: OrderDoc, nextStatus: OrderStatus, reason?: string) {
@@ -418,13 +488,45 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       </section>
 
       {/* Notification Centre */}
-      {notifications.length > 0 && (
-        <section className="bg-amber-50/70 border border-amber-200 rounded-xl p-4">
-          <div className="flex items-center gap-2 text-xs font-semibold text-amber-900 mb-3">
+      {(notifications.length > 0 || tablesWithPendingRequests.length > 0) && (
+        <section className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-amber-900">
             <Bell className="w-4 h-4" />
-            <span>Active Service &amp; Order Alerts ({notifications.length})</span>
+            <span>
+              Active Service &amp; Order Alerts ({notifications.length + tablesWithPendingRequests.length})
+            </span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {tablesWithPendingRequests.map((t) => (
+              <div key={`req-${t.id}`} className="bg-white border border-red-200 rounded-lg p-3 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-red-800">
+                    {t.label} · Request: {t.serviceRequest}
+                  </p>
+                  <p className="text-xs text-zinc-600 mt-0.5">
+                    {t.currentCustomerName || 'Table session'} · {t.status.replace('_', ' ')}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {t.serviceRequest === 'BILL' && t.activeSessionId && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenBillingForTable(t.id)}
+                      className="px-2.5 py-1 text-xs font-medium bg-emerald-800 text-white rounded-md hover:bg-emerald-900"
+                    >
+                      Bill
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleResolveTableRequest(t)}
+                    className="px-2.5 py-1 text-xs font-medium bg-zinc-900 text-white rounded-md hover:bg-zinc-800"
+                  >
+                    Resolve
+                  </button>
+                </div>
+              </div>
+            ))}
             {notifications.slice(0, 6).map((n) => (
               <div key={n.id} className="bg-white border border-amber-200 rounded-lg p-3 flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -433,7 +535,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => void acknowledgeNotification(n.id)}
+                  onClick={() => void acknowledgeNotification(n)}
                   className="px-2.5 py-1 text-xs font-medium bg-zinc-900 text-white rounded-md shrink-0 hover:bg-zinc-800"
                 >
                   Ack
@@ -454,7 +556,22 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {tables.map((table) => {
-            const st = TABLE_STATUS_STYLE[table.status] || TABLE_STATUS_STYLE.AVAILABLE;
+            const tableBill = table.activeSessionId
+              ? bills.find((b) => b.sessionId === table.activeSessionId) || null
+              : null;
+            const isPaidReadyToClose = Boolean(
+              table.status === 'PAYMENT_PENDING' &&
+                tableBill &&
+                tableBill.status === 'PAID' &&
+                Number(tableBill.outstandingBalance || 0) <= 0
+            );
+            const st = isPaidReadyToClose
+              ? {
+                  label: 'Paid · Ready to Release',
+                  cardClass: 'bg-emerald-50/80 border-emerald-400',
+                  badgeClass: 'text-emerald-800',
+                }
+              : TABLE_STATUS_STYLE[table.status] || TABLE_STATUS_STYLE.AVAILABLE;
             return (
               <button
                 key={table.id}
@@ -491,7 +608,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   </div>
                 ) : (
                   <p className="text-xs text-zinc-500 mt-2">
-                    Capacity {table.capacity} guests · Ready for QR scan
+                    Capacity {table.capacity} guests ·{' '}
+                    {table.status === 'PAYMENT_PENDING'
+                      ? 'Click to reset stale status'
+                      : 'Ready for QR scan'}
                   </p>
                 )}
 
@@ -655,17 +775,17 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       )}
 
       {/* Table Session Inspector Modal */}
-      {selectedTable && (
+      {liveSelectedTable && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-2xl w-full p-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-4 pb-4 border-b border-zinc-200">
               <div>
                 <h3 className="font-display text-xl font-bold text-zinc-900">
-                  {selectedTable.label} · {TABLE_STATUS_STYLE[selectedTable.status]?.label}
+                  {liveSelectedTable.label} · {TABLE_STATUS_STYLE[liveSelectedTable.status]?.label}
                 </h3>
                 <p className="text-xs text-zinc-500 mt-0.5">
-                  {selectedTable.activeSessionId
-                    ? `Session ${selectedTable.activeSessionId} · ${selectedTable.currentCustomerName}`
+                  {liveSelectedTable.activeSessionId
+                    ? `Session ${liveSelectedTable.activeSessionId} · ${liveSelectedTable.currentCustomerName}`
                     : 'Table is currently available'}
                 </p>
               </div>
@@ -679,6 +799,37 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             </div>
 
             <div className="py-5 space-y-5">
+              {liveSelectedTable.serviceRequest && liveSelectedTable.serviceRequest !== 'NONE' && (
+                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-red-800">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>Pending Guest Request: {liveSelectedTable.serviceRequest}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {liveSelectedTable.serviceRequest === 'BILL' && liveSelectedTable.activeSessionId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const id = liveSelectedTable.id;
+                          setSelectedTable(null);
+                          onOpenBillingForTable(id);
+                        }}
+                        className="px-3 py-1.5 text-xs font-semibold bg-emerald-800 text-white rounded-lg hover:bg-emerald-900"
+                      >
+                        Open Billing
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleResolveTableRequest(liveSelectedTable)}
+                      className="px-3 py-1.5 text-xs font-semibold bg-zinc-900 text-white rounded-lg hover:bg-zinc-800"
+                    >
+                      Mark Request Resolved
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Session Orders */}
               {selectedTableOrders.length > 0 && (
                 <div>
@@ -719,7 +870,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
                 {manualOpen && (
                   <div className="mt-4 space-y-3">
-                    {!selectedTable.activeSessionId && (
+                    {!liveSelectedTable.activeSessionId && (
                       <div className="grid grid-cols-2 gap-3">
                         <input
                           type="text"
@@ -801,7 +952,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               </div>
 
               {/* Transfer & Merge Controls */}
-              {selectedTable.activeSessionId && (
+              {liveSelectedTable.activeSessionId && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="p-3.5 border border-zinc-200 rounded-xl space-y-2">
                     <label className="text-xs font-semibold text-zinc-700 flex items-center gap-1.5">
@@ -816,7 +967,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                       >
                         <option value="">Select target...</option>
                         {tables
-                          .filter((t) => t.status === 'AVAILABLE' && t.id !== selectedTable.id)
+                          .filter((t) => t.status === 'AVAILABLE' && t.id !== liveSelectedTable.id)
                           .map((t) => (
                             <option key={t.id} value={t.id}>
                               {t.label}
@@ -847,7 +998,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                       >
                         <option value="">Select active table...</option>
                         {tables
-                          .filter((t) => t.activeSessionId && t.id !== selectedTable.id)
+                          .filter((t) => t.activeSessionId && t.id !== liveSelectedTable.id)
                           .map((t) => (
                             <option key={t.id} value={t.id}>
                               {t.label} ({t.currentCustomerName})
@@ -868,35 +1019,81 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               )}
 
               {/* Billing & Authorized Table Closure */}
-              {selectedTable.activeSessionId && (
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-zinc-200">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const id = selectedTable.id;
-                      setSelectedTable(null);
-                      onOpenBillingForTable(id);
-                    }}
-                    className="min-h-[42px] px-4 py-2 bg-zinc-900 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-2 hover:bg-zinc-800"
-                  >
-                    <Receipt className="w-4 h-4" />
-                    <span>Open Billing &amp; Settlement</span>
-                  </button>
+              {liveSelectedTable.activeSessionId ? (
+                <div className="space-y-3 pt-4 border-t border-zinc-200">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = liveSelectedTable.id;
+                        setSelectedTable(null);
+                        onOpenBillingForTable(id);
+                      }}
+                      className="min-h-[42px] px-4 py-2 bg-zinc-900 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-2 hover:bg-zinc-800"
+                    >
+                      <Receipt className="w-4 h-4" />
+                      <span>Open Billing &amp; Settlement</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    disabled={!selectedTableBill || selectedTableBill.status !== 'PAID' || selectedTableBill.outstandingBalance > 0}
-                    onClick={() => void handleCloseTable(selectedTable)}
-                    className="min-h-[42px] px-4 py-2 bg-emerald-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-2 hover:bg-emerald-900 disabled:bg-zinc-200 disabled:text-zinc-500"
-                  >
-                    <Check className="w-4 h-4" />
-                    <span>
-                      {selectedTableBill?.status === 'PAID'
-                        ? 'Close Session & Release Table'
-                        : 'Settle Bill Before Closing'}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      disabled={!selectedTableBill || selectedTableBill.status !== 'PAID' || selectedTableBill.outstandingBalance > 0}
+                      onClick={() => void handleCloseTable(liveSelectedTable)}
+                      className="min-h-[42px] px-4 py-2 bg-emerald-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-2 hover:bg-emerald-900 disabled:bg-zinc-200 disabled:text-zinc-500"
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>
+                        {selectedTableBill?.status === 'PAID'
+                          ? 'Close Session & Release Table'
+                          : 'Settle Bill Before Closing'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {liveSelectedTable.status === 'PAYMENT_PENDING' &&
+                    (!selectedTableBill || selectedTableBill.status !== 'PAID') && (
+                      <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="text-amber-950">
+                          {selectedTableOrders.length === 0 && !selectedTableBill
+                            ? 'No orders or invoice found for this session in the current mode.'
+                            : 'Table is marked Payment Pending.'}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {selectedTableOrders.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => void handleResetTable(liveSelectedTable, true)}
+                              className="px-3 py-1.5 bg-white border border-amber-300 text-amber-900 font-semibold rounded-lg hover:bg-amber-100"
+                            >
+                              Back to Served
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleResetTable(liveSelectedTable, false)}
+                            className="px-3 py-1.5 bg-red-700 text-white font-semibold rounded-lg hover:bg-red-800"
+                          >
+                            Force Clear to Available
+                          </button>
+                        </div>
+                      </div>
+                    )}
                 </div>
+              ) : (
+                liveSelectedTable.status !== 'AVAILABLE' && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3 pt-4">
+                    <span className="text-xs text-amber-950">
+                      This table has no active session but is stuck in {TABLE_STATUS_STYLE[liveSelectedTable.status]?.label}.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleResetTable(liveSelectedTable, false)}
+                      className="min-h-[40px] px-4 py-2 bg-emerald-800 text-white text-xs font-semibold rounded-lg hover:bg-emerald-900"
+                    >
+                      Reset Table to Available
+                    </button>
+                  </div>
+                )
               )}
             </div>
           </div>

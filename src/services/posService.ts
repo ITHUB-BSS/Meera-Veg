@@ -860,8 +860,10 @@ export async function recordAndReconcilePayment(params: {
 
       const loyaltyRef = doc(db, 'loyaltyAccounts', bill.customerUid);
       const custRef = doc(db, 'customers', bill.customerUid);
+      const tableRef = bill.tableId ? doc(db, 'tables', bill.tableId) : null;
       const loyaltySnap = await tx.get(loyaltyRef);
       const custSnap = await tx.get(custRef);
+      const tableSnap = tableRef ? await tx.get(tableRef) : null;
 
       const isVerified = params.status === 'VERIFIED';
       const changeReturned =
@@ -1011,6 +1013,12 @@ export async function recordAndReconcilePayment(params: {
           updatedAt: serverTimestamp(),
         });
       }
+      if (settled && tableRef && tableSnap?.exists()) {
+        tx.update(tableRef, {
+          serviceRequest: 'NONE',
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       return { paymentId, settled, pointsCredited };
     });
@@ -1057,7 +1065,9 @@ export async function verifyAwaitingUpiPayment(params: {
 
       const bill = billSnap.data() as BillDoc;
       const loyaltyRef = doc(db, 'loyaltyAccounts', bill.customerUid);
+      const tableRef = bill.tableId ? doc(db, 'tables', bill.tableId) : null;
       const loyaltySnap = await tx.get(loyaltyRef);
+      const tableSnap = tableRef ? await tx.get(tableRef) : null;
 
       tx.update(paymentRef, {
         status: 'VERIFIED',
@@ -1120,6 +1130,12 @@ export async function verifyAwaitingUpiPayment(params: {
           updatedAt: serverTimestamp(),
         });
       }
+      if (settled && tableRef && tableSnap?.exists()) {
+        tx.update(tableRef, {
+          serviceRequest: 'NONE',
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       return { settled, pointsCredited };
     });
@@ -1138,6 +1154,158 @@ export async function verifyAwaitingUpiPayment(params: {
     return res;
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `payments/${params.paymentId}`);
+  }
+}
+
+export async function resolveTableServiceRequest(params: {
+  tableId: string;
+  tableLabel?: string;
+  requestType?: string;
+  notificationId?: string;
+  actor: User;
+  actorRole: UserRole;
+  environment: AppEnvironment;
+}): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    const tableRef = doc(db, 'tables', params.tableId);
+    const tableSnap = await getDoc(tableRef);
+    if (tableSnap.exists()) {
+      const tData = tableSnap.data();
+      const shouldResetEmptyPending = !tData.activeSessionId && tData.status === 'PAYMENT_PENDING';
+      batch.update(tableRef, {
+        serviceRequest: 'NONE',
+        ...(shouldResetEmptyPending ? { status: 'AVAILABLE' } : {}),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (params.notificationId) {
+      batch.update(doc(db, 'notifications', params.notificationId), {
+        isRead: true,
+        status: 'ACKNOWLEDGED',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const notifSnap = await getDocs(
+        query(
+          collection(db, 'notifications'),
+          where('restaurantId', '==', RESTAURANT_ID),
+          where('tableId', '==', params.tableId)
+        )
+      );
+      notifSnap.docs.forEach((d) => {
+        const data = d.data();
+        if (
+          data.environment === params.environment &&
+          !data.isRead &&
+          (data.type === 'BILL_REQUEST' || data.type === 'WAITER_CALL' || data.type === 'WATER_REQUEST')
+        ) {
+          batch.update(d.ref, {
+            isRead: true,
+            status: 'ACKNOWLEDGED',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+    }
+
+    await batch.commit();
+
+    await logAuditEvent({
+      environment: params.environment,
+      actorUid: params.actor.uid,
+      actorEmail: params.actor.email || '',
+      actorRole: params.actorRole,
+      action: 'RESOLVE_SERVICE_REQUEST',
+      entityType: 'table',
+      entityId: params.tableId,
+      summary: `Resolved ${params.requestType || 'service'} request on ${params.tableLabel || params.tableId}.`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `tables/${params.tableId}`);
+  }
+}
+
+export async function resetStaleTableToAvailable(params: {
+  table: DiningTableDoc;
+  actor: User;
+  actorRole: UserRole;
+  environment: AppEnvironment;
+  revertToServedOnly?: boolean;
+}): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    const tableRef = doc(db, 'tables', params.table.id);
+
+    if (params.revertToServedOnly && params.table.activeSessionId) {
+      batch.update(tableRef, {
+        status: 'SERVED',
+        serviceRequest: 'NONE',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      if (params.table.activeSessionId) {
+        const sesRef = doc(db, 'tableSessions', params.table.activeSessionId);
+        const sesSnap = await getDoc(sesRef);
+        if (sesSnap.exists() && sesSnap.data().status !== 'CLOSED') {
+          batch.update(sesRef, {
+            status: 'CLOSED',
+            closedAt: new Date().toISOString(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      batch.update(tableRef, {
+        status: 'AVAILABLE',
+        activeSessionId: '',
+        currentCustomerName: '',
+        currentOrderId: '',
+        itemCount: 0,
+        runningBill: 0,
+        sessionStartedAt: '',
+        serviceRequest: 'NONE',
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const notifSnap = await getDocs(
+      query(
+        collection(db, 'notifications'),
+        where('restaurantId', '==', RESTAURANT_ID),
+        where('tableId', '==', params.table.id)
+      )
+    );
+    notifSnap.docs.forEach((d) => {
+      const data = d.data();
+      if (
+        !data.isRead &&
+        (data.type === 'BILL_REQUEST' || data.type === 'WAITER_CALL' || data.type === 'WATER_REQUEST')
+      ) {
+        batch.update(d.ref, {
+          isRead: true,
+          status: 'ACKNOWLEDGED',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    await batch.commit();
+
+    await logAuditEvent({
+      environment: params.environment,
+      actorUid: params.actor.uid,
+      actorEmail: params.actor.email || '',
+      actorRole: params.actorRole,
+      action: params.revertToServedOnly ? 'REVERT_TABLE_SERVED' : 'RESET_TABLE_AVAILABLE',
+      entityType: 'table',
+      entityId: params.table.id,
+      summary: params.revertToServedOnly
+        ? `Reverted ${params.table.label} from Payment Pending back to Served.`
+        : `Cleared stale session and reset ${params.table.label} to Available.`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `tables/${params.table.id}`);
   }
 }
 

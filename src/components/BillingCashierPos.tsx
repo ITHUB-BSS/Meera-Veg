@@ -49,6 +49,7 @@ import {
   logAuditEvent,
   processAuthorizedRefund,
   recordAndReconcilePayment,
+  resolveTableServiceRequest,
   sendWhatsAppInvoiceForBill,
   verifyAwaitingUpiPayment,
 } from '../services/posService';
@@ -680,6 +681,59 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column: Active Tables & Invoice Selector */}
         <div className="lg:col-span-4 space-y-5">
+          {tables.some((t) => t.serviceRequest === 'BILL') && (
+            <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-4 space-y-2.5">
+              <p className="text-xs font-semibold text-amber-900">
+                Table Bill Requests ({tables.filter((t) => t.serviceRequest === 'BILL').length})
+              </p>
+              {tables
+                .filter((t) => t.serviceRequest === 'BILL')
+                .map((t) => (
+                  <div
+                    key={`bill-req-${t.id}`}
+                    className="bg-white border border-amber-200 rounded-lg p-2.5 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-zinc-900 truncate">
+                        {t.label} · {t.currentCustomerName || 'Guest'}
+                      </p>
+                      <p className="text-zinc-500 font-mono">{formatInr(t.runningBill || 0)}</p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {t.activeSessionId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedTableId(t.id);
+                            setSelectedBillId('');
+                          }}
+                          className="px-2.5 py-1 bg-emerald-800 text-white font-medium rounded-md hover:bg-emerald-900"
+                        >
+                          Select
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void resolveTableServiceRequest({
+                            tableId: t.id,
+                            tableLabel: t.label,
+                            requestType: t.serviceRequest,
+                            actor: user,
+                            actorRole: userRole,
+                            environment,
+                          })
+                        }
+                        className="px-2.5 py-1 bg-zinc-900 text-white font-medium rounded-md hover:bg-zinc-800"
+                      >
+                        Resolve
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
+
           <div className="bg-white border border-zinc-200 rounded-xl p-5 space-y-4">
             <h2 className="font-display text-sm font-semibold text-zinc-900">
               Generate Bill from Active Table

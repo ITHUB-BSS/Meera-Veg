@@ -608,6 +608,12 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
                             status: 'ACKNOWLEDGED',
                             updatedAt: serverTimestamp(),
                           });
+                          if (n.tableId) {
+                            await updateDoc(doc(db, 'tables', n.tableId), {
+                              serviceRequest: 'NONE',
+                              updatedAt: serverTimestamp(),
+                            }).catch(() => {});
+                          }
                           if (isBillReq) {
                             onNavigateModule('BILLING_POS', n.tableId);
                           }
@@ -885,13 +891,18 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
                 </div>
 
                 {/* Unpaid/Ready Bill Notice if any */}
-                {customerBills.some((b) => b.status === 'UNPAID' || b.status === 'PARTIALLY_PAID') && (
+                {customerBills.some(
+                  (b) => (b.status === 'UNPAID' || b.status === 'PARTIALLY_PAID') && Number(b.outstandingBalance || 0) > 0
+                ) && (
                   <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-3">
                     <div className="text-xs text-sky-950">
                       <span className="font-semibold">Bill Ready for Settlement:</span>{' '}
                       {formatInr(
-                        customerBills.find((b) => b.status === 'UNPAID' || b.status === 'PARTIALLY_PAID')
-                          ?.outstandingBalance
+                        customerBills.find(
+                          (b) =>
+                            (b.status === 'UNPAID' || b.status === 'PARTIALLY_PAID') &&
+                            Number(b.outstandingBalance || 0) > 0
+                        )?.outstandingBalance
                       )}
                     </div>
                     <button
