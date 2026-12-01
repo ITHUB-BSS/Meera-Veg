@@ -45,9 +45,36 @@ interface NavTab {
 
 export default function App() {
   const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
-  const isQrEntry = urlParams.get('mode') === 'qr';
-  const initialTableId = urlParams.get('table') || undefined;
-  const initialQrToken = urlParams.get('token') || undefined;
+  const urlTableId = urlParams.get('table') || undefined;
+  const urlQrToken = urlParams.get('token') || undefined;
+  const isQrEntry = urlParams.get('mode') === 'qr' || Boolean(urlTableId && urlQrToken);
+
+  if (urlTableId && urlQrToken) {
+    try {
+      sessionStorage.setItem('meera_qr_table', urlTableId);
+      sessionStorage.setItem('meera_qr_token', urlQrToken);
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
+  }
+
+  const initialTableId = useMemo(() => {
+    if (urlTableId) return urlTableId;
+    try {
+      return sessionStorage.getItem('meera_qr_table') || undefined;
+    } catch {
+      return undefined;
+    }
+  }, [urlTableId]);
+
+  const initialQrToken = useMemo(() => {
+    if (urlQrToken) return urlQrToken;
+    try {
+      return sessionStorage.getItem('meera_qr_token') || undefined;
+    } catch {
+      return undefined;
+    }
+  }, [urlQrToken]);
 
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -258,6 +285,12 @@ export default function App() {
   }
 
   async function handleSignOut() {
+    try {
+      sessionStorage.removeItem('meera_qr_table');
+      sessionStorage.removeItem('meera_qr_token');
+    } catch {
+      // Ignore storage errors
+    }
     await signOut(auth);
   }
 
@@ -549,6 +582,7 @@ export default function App() {
         {activeModule === 'CUSTOMER_PORTAL' && (
           <CustomerPortal
             user={user}
+            userRole={userRole}
             environment={environment}
             settings={settings}
             initialTableId={initialTableId}

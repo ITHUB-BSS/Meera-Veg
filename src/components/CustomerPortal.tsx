@@ -19,6 +19,7 @@ import {
   Gift,
   Minus,
   Plus,
+  QrCode,
   Receipt,
   Search,
   ShoppingBag,
@@ -39,15 +40,18 @@ import {
   type OrderDoc,
   type OrderItemSummary,
   type SettingsDoc,
+  type UserRole,
   BRANCH_ID,
   formatDateTimeIST,
   formatInr,
   RESTAURANT_ID,
 } from '../types';
 import { placeTableOrder, upsertCustomerProfile } from '../services/posService';
+import { QrScannerModal } from './QrScannerModal';
 
 interface CustomerPortalProps {
   user: User;
+  userRole: UserRole;
   environment: AppEnvironment;
   settings: SettingsDoc | null;
   initialTableId?: string;
@@ -88,13 +92,16 @@ function toTimestampMs(val: unknown): number {
 
 export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   user,
+  userRole,
   environment,
   settings,
   initialTableId,
   initialQrToken,
 }) => {
-  const [tableId, setTableId] = useState(initialTableId || 'table-01');
+  const isStaffPreview = userRole !== 'CUSTOMER';
+  const [tableId, setTableId] = useState(initialTableId || (isStaffPreview ? 'table-01' : ''));
   const [qrTokenInput, setQrTokenInput] = useState(initialQrToken || '');
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [activeTable, setActiveTable] = useState<DiningTableDoc | null>(null);
   const [tableError, setTableError] = useState<string>('');
 
@@ -127,9 +134,24 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  useEffect(() => {
+    if (initialTableId && initialQrToken) {
+      setTableId(initialTableId);
+      setQrTokenInput(initialQrToken);
+    }
+  }, [initialTableId, initialQrToken]);
+
+  const qrVerified = isStaffPreview
+    ? Boolean(activeTable)
+    : Boolean(activeTable && qrTokenInput && activeTable.qrToken === qrTokenInput);
+
   // Listen to selected table via real-time QR validation
   useEffect(() => {
     setTableError('');
+    if (!tableId) {
+      setActiveTable(null);
+      return;
+    }
     const unsubTable = onSnapshot(
       doc(db, 'tables', tableId),
       (snap) => {
@@ -144,13 +166,15 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           setActiveTable(null);
           return;
         }
-        if (initialQrToken && data.qrToken !== initialQrToken) {
+        if (!isStaffPreview && (!qrTokenInput || data.qrToken !== qrTokenInput)) {
           setTableError('Invalid or expired table QR session token. Please rescan the QR code on your table.');
           setActiveTable(null);
           return;
         }
         setActiveTable(data);
-        setQrTokenInput((prev) => prev || data.qrToken);
+        if (isStaffPreview && !qrTokenInput) {
+          setQrTokenInput(data.qrToken);
+        }
       },
       (err) => {
         setTableError(err instanceof Error ? err.message : 'Unable to validate table QR code.');
@@ -159,7 +183,29 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     return () => {
       unsubTable();
     };
-  }, [tableId, initialQrToken]);
+  }, [tableId, qrTokenInput, isStaffPreview]);
+
+  function handleVerifiedQrTable(table: DiningTableDoc) {
+    setTableError('');
+    setTableId(table.id);
+    setQrTokenInput(table.qrToken);
+    setActiveTable(table);
+    try {
+      sessionStorage.setItem('meera_qr_table', table.id);
+      sessionStorage.setItem('meera_qr_token', table.qrToken);
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('mode', 'qr');
+      nextUrl.searchParams.set('table', table.id);
+      nextUrl.searchParams.set('token', table.qrToken);
+      window.history.replaceState({}, '', nextUrl.toString());
+    } catch {
+      // Ignore history/storage errors
+    }
+    setFeedbackMsg({
+      type: 'success',
+      text: `${table.label} verified via QR code. You can now submit your order.`,
+    });
+  }
 
   // Listen to customer's own profile & loyalty account
   useEffect(() => {
@@ -461,7 +507,15 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   }
 
   async function handleSubmitOrder() {
-    if (!activeTable || cart.length === 0) return;
+    if (cart.length === 0) return;
+    if (!qrVerified || !activeTable) {
+      setQrScannerOpen(true);
+      setFeedbackMsg({
+        type: 'error',
+        text: 'Please scan your dining table QR code first to submit this order.',
+      });
+      return;
+    }
     setSubmitting(true);
     setFeedbackMsg(null);
     try {
@@ -575,35 +629,66 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
         <div className="lg:col-span-5 bg-white border border-zinc-200 rounded-2xl p-6 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between gap-4 mb-4">
+            <div className="flex items-start justify-between gap-3 mb-4">
               <div>
-                <p className="text-xs text-zinc-500">Active QR Table</p>
+                <p className="text-xs text-zinc-500">
+                  {qrVerified ? 'QR Verified Dining Table' : 'Table QR Verification Required'}
+                </p>
                 <h2 className="font-display text-xl font-bold text-zinc-900">
-                  {activeTable ? activeTable.label : 'Select Table'}
+                  {activeTable ? activeTable.label : 'Scan Table QR Code'}
                 </h2>
               </div>
-              {!initialTableId && (
-                <select
-                  aria-label="Switch dining table"
-                  value={tableId}
-                  onChange={(e) => setTableId(e.target.value)}
-                  className="px-3 py-2 text-sm border border-zinc-200 rounded-lg bg-zinc-50 text-zinc-900"
+              <div className="flex items-center gap-2 shrink-0">
+                {isStaffPreview && (
+                  <select
+                    aria-label="Switch dining table"
+                    value={tableId}
+                    onChange={(e) => {
+                      setTableId(e.target.value);
+                      setQrTokenInput('');
+                    }}
+                    className="px-2.5 py-2 text-xs border border-zinc-200 rounded-lg bg-zinc-50 text-zinc-900"
+                  >
+                    {['01', '02', '03', '04', '05', '06', '07', '08'].map((n) => (
+                      <option key={n} value={`table-${n}`}>
+                        Table {n}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setQrScannerOpen(true)}
+                  className={`min-h-[38px] px-3 py-2 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    qrVerified
+                      ? 'border border-zinc-200 bg-zinc-50 text-zinc-800 hover:bg-zinc-100'
+                      : 'bg-emerald-800 text-white hover:bg-emerald-900'
+                  }`}
                 >
-                  {['01', '02', '03', '04', '05', '06', '07', '08'].map((n) => (
-                    <option key={n} value={`table-${n}`}>
-                      Table {n}
-                    </option>
-                  ))}
-                </select>
-              )}
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>{qrVerified ? 'Scan New QR' : 'Scan Table QR'}</span>
+                </button>
+              </div>
             </div>
 
             {tableError ? (
               <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 mb-4">
                 {tableError}
               </div>
+            ) : !qrVerified ? (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 mb-4 space-y-2">
+                <p className="font-semibold">Scan your table QR code to place an order</p>
+                <p className="text-amber-800 leading-relaxed">
+                  You can browse the menu, offers, past orders, and loyalty points below. Tap <strong>Scan Table QR</strong> to verify your current dining table before ordering.
+                </p>
+              </div>
             ) : (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-600 mb-4">
+                <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  QR Verified
+                </span>
+                <span aria-hidden="true">·</span>
                 <span>Status: {activeTable?.status.replace('_', ' ')}</span>
                 <span aria-hidden="true">·</span>
                 <span>Capacity: {activeTable?.capacity || 4} Guests</span>
@@ -623,7 +708,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             <button
               type="button"
               onClick={() => void sendServiceRequest('WAITER')}
-              disabled={!activeTable}
+              disabled={!qrVerified || !activeTable}
               className="min-h-[44px] flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-lg border border-zinc-200 text-xs font-medium text-zinc-700 hover:bg-zinc-50 transition-colors disabled:opacity-50"
             >
               <Bell className="w-4 h-4 text-amber-700" />
@@ -632,7 +717,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             <button
               type="button"
               onClick={() => void sendServiceRequest('WATER')}
-              disabled={!activeTable}
+              disabled={!qrVerified || !activeTable}
               className="min-h-[44px] flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-lg border border-zinc-200 text-xs font-medium text-zinc-700 hover:bg-zinc-50 transition-colors disabled:opacity-50"
             >
               <Droplets className="w-4 h-4 text-sky-700" />
@@ -641,7 +726,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             <button
               type="button"
               onClick={() => void sendServiceRequest('BILL')}
-              disabled={!activeTable || (isCurrentTableSessionBill && isSessionBillSettled)}
+              disabled={!qrVerified || !activeTable || (isCurrentTableSessionBill && isSessionBillSettled)}
               className={`min-h-[44px] flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-lg border text-xs font-medium transition-colors disabled:opacity-60 ${
                 isCurrentTableSessionBill && isSessionBillSettled
                   ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
@@ -1306,18 +1391,40 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               <span className="font-mono text-base">{formatInr(cartTotal)}</span>
             </div>
 
-            <button
-              type="button"
-              disabled={submitting || !activeTable}
-              onClick={() => void handleSubmitOrder()}
-              className="w-full min-h-[48px] py-3 bg-emerald-800 text-white text-sm font-semibold rounded-xl hover:bg-emerald-900 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>{submitting ? 'Sending to Kitchen...' : 'Submit Order to Kitchen'}</span>
-            </button>
+            {!qrVerified || !activeTable ? (
+              <div className="space-y-3">
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
+                  Scan your dining table&apos;s QR code before sending this order to the kitchen.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQrScannerOpen(true)}
+                  className="w-full min-h-[48px] py-3 bg-emerald-800 text-white text-sm font-semibold rounded-xl hover:bg-emerald-900 transition-colors flex items-center justify-center gap-2"
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>Scan Table QR Code to Order</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleSubmitOrder()}
+                className="w-full min-h-[48px] py-3 bg-emerald-800 text-white text-sm font-semibold rounded-xl hover:bg-emerald-900 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{submitting ? 'Sending to Kitchen...' : `Submit Order to ${activeTable.label}`}</span>
+              </button>
+            )}
           </div>
         </div>
       )}
+
+      <QrScannerModal
+        open={qrScannerOpen}
+        onClose={() => setQrScannerOpen(false)}
+        onVerifiedTable={handleVerifiedQrTable}
+      />
     </div>
   );
 };
