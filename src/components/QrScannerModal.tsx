@@ -50,8 +50,8 @@ export function parseMeeraQrPayload(raw: string): ParsedQrData | null {
     };
   }
 
-  // 3. Raw token format: MV-T03-XXXXXX -> infer table-03
-  const mvMatch = trimmed.match(/^MV-T(\d+)-[A-Za-z0-9_-]+$/i);
+  // 3. Raw token format: MV-T03-XXXXXX or MV03XXXXXXXX -> infer table-03
+  const mvMatch = trimmed.match(/^MV(?:-?T)?(\d{2})(?:-?[A-Za-z0-9_-]+)$/i);
   if (mvMatch) {
     return {
       tableId: `table-${mvMatch[1].padStart(2, '0')}`,

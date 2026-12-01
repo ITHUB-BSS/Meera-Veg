@@ -111,7 +111,10 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
-    if (initialTableId) setSelectedTableId(initialTableId);
+    if (initialTableId) {
+      setSelectedTableId(initialTableId);
+      setSelectedBillId('');
+    }
   }, [initialTableId]);
 
   useEffect(() => {
@@ -208,20 +211,85 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
     [shifts]
   );
 
-  // Load customer loyalty balance when selectedBill changes
+  // Load customer loyalty balance in real time from active table session or selected bill
   useEffect(() => {
-    if (!selectedBill?.customerUid) {
-      setCustomerLoyalty(null);
-      return;
-    }
-    void getDoc(doc(db, 'loyaltyAccounts', selectedBill.customerUid)).then((snap) => {
-      if (snap.exists()) {
-        setCustomerLoyalty({ id: snap.id, ...snap.data() } as LoyaltyAccountDoc);
-      } else {
-        setCustomerLoyalty(null);
+    let active = true;
+    let unsubLoyalty: (() => void) | null = null;
+
+    async function subscribeCustomerLoyalty() {
+      let targetCustomerUid = selectedBill?.customerUid || '';
+      if (!targetCustomerUid && activeTable?.activeSessionId) {
+        try {
+          const sesSnap = await getDoc(doc(db, 'tableSessions', activeTable.activeSessionId));
+          if (sesSnap.exists()) {
+            targetCustomerUid = String(sesSnap.data().customerUid || '');
+          }
+        } catch {
+          // Ignore lookup error and fallback gracefully
+        }
       }
-    });
-  }, [selectedBill?.customerUid]);
+
+      if (!active) return;
+      if (!targetCustomerUid) {
+        setCustomerLoyalty(null);
+        return;
+      }
+
+      unsubLoyalty = onSnapshot(
+        doc(db, 'loyaltyAccounts', targetCustomerUid),
+        (snap) => {
+          if (!active) return;
+          if (snap.exists()) {
+            setCustomerLoyalty({ id: snap.id, ...snap.data() } as LoyaltyAccountDoc);
+          } else {
+            setCustomerLoyalty(null);
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, `loyaltyAccounts/${targetCustomerUid}`)
+      );
+    }
+
+    void subscribeCustomerLoyalty();
+
+    return () => {
+      active = false;
+      if (unsubLoyalty) unsubLoyalty();
+    };
+  }, [activeTable?.activeSessionId, selectedBill?.customerUid]);
+
+  const autoRedeemPoints = useMemo(() => {
+    if (selectedBill?.status === 'PAID' && (!activeTable?.activeSessionId || selectedBill.sessionId === activeTable.activeSessionId)) {
+      return Math.max(0, Math.floor(Number(selectedBill.loyaltyPointsRedeemed || 0)));
+    }
+    const available = Math.max(0, Math.floor(Number(customerLoyalty?.currentPoints || 0)));
+    if (available <= 0) return 0;
+
+    const pointValueInr = Number(settings?.loyaltyPointValueInr ?? 0.5);
+    const maxRedeemPct = Number(settings?.loyaltyMaxRedeemPercent ?? 25);
+    const estSubtotal = Number(activeTable?.runningBill || selectedBill?.subtotal || 0);
+    if (estSubtotal > 0 && pointValueInr > 0) {
+      const discountVal = Math.max(0, Math.min(estSubtotal, Number(discountAmount || 0)));
+      const maxRedeemInr = ((estSubtotal - discountVal) * maxRedeemPct) / 100;
+      const maxByBill = Math.floor(maxRedeemInr / pointValueInr);
+      return Math.max(0, Math.min(available, maxByBill));
+    }
+    return available;
+  }, [
+    customerLoyalty?.currentPoints,
+    selectedBill?.status,
+    selectedBill?.sessionId,
+    selectedBill?.loyaltyPointsRedeemed,
+    selectedBill?.subtotal,
+    activeTable?.activeSessionId,
+    activeTable?.runningBill,
+    discountAmount,
+    settings?.loyaltyPointValueInr,
+    settings?.loyaltyMaxRedeemPercent,
+  ]);
+
+  useEffect(() => {
+    setRedeemPointsInput(String(autoRedeemPoints));
+  }, [autoRedeemPoints]);
 
   // Pre-fill split amount with remaining balance & generate Merchant UPI QR
   useEffect(() => {
@@ -266,7 +334,7 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
         actor: user,
         discountAmount: Number(discountAmount || 0),
         discountReason,
-        loyaltyPointsToRedeem: Number(redeemPointsInput || 0),
+        loyaltyPointsToRedeem: autoRedeemPoints,
       });
       setSelectedBillId(bill.id);
       setStatusMsg({ type: 'success', text: `Invoice ${bill.invoiceNumber} generated (${formatInr(bill.totalPayable)}).` });
@@ -773,12 +841,17 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
                 </label>
                 <input
                   type="number"
-                  min="0"
-                  max={customerLoyalty?.currentPoints ?? 0}
+                  readOnly
+                  disabled
+                  aria-readonly="true"
                   value={redeemPointsInput}
-                  onChange={(e) => setRedeemPointsInput(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg font-mono"
+                  className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg font-mono bg-zinc-100 text-zinc-700 cursor-not-allowed"
                 />
+                {autoRedeemPoints > 0 && (
+                  <p className="text-[11px] text-emerald-700 mt-1 font-medium">
+                    Auto-applied ({formatInr(autoRedeemPoints * Number(settings?.loyaltyPointValueInr ?? 0.5))} off)
+                  </p>
+                )}
               </div>
             </div>
 
