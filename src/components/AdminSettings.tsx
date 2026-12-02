@@ -26,6 +26,7 @@ import {
   type UserRole,
   DEFAULT_RESTAURANT_ID,
   formatDateIST,
+  getSubscriptionDaysLeft,
   getTenantSettingsDocId,
   PLATFORM_NAME,
 } from '../types';
@@ -42,6 +43,7 @@ interface AdminSettingsProps {
   settings: SettingsDoc | null;
   publicBranding?: PublicBrandingDoc | null;
   subscription?: TenantSubscriptionDoc | null;
+  onOpenSubscriptionCheckout?: () => void;
 }
 
 export const AdminSettings: React.FC<AdminSettingsProps> = ({
@@ -55,6 +57,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   settings,
   publicBranding,
   subscription,
+  onOpenSubscriptionCheckout,
 }) => {
   const [tables, setTables] = useState<DiningTableDoc[]>([]);
   const [roles, setRoles] = useState<RoleAssignmentDoc[]>([]);
@@ -424,11 +427,24 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                 <span className="font-mono font-semibold text-zinc-900">
                   {tables.length}/{subscription.maxTables}
                 </span>{' '}
-                · Valid Until: <span className="font-mono">{formatDateIST(subscription.expiresAt)}</span>
+                · Valid Until: <span className="font-mono">{formatDateIST(subscription.expiresAt)}</span>{' '}
+                ({Math.max(0, getSubscriptionDaysLeft(subscription.expiresAt))} day(s) left)
               </div>
             </div>
           </div>
-          <div className="text-xs text-zinc-500 font-mono">Tenant ID: {restaurantId}</div>
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-zinc-500 font-mono">Tenant ID: {restaurantId}</span>
+            {onOpenSubscriptionCheckout && (
+              <button
+                type="button"
+                onClick={onOpenSubscriptionCheckout}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#1B4D3E] hover:bg-[#153e32] text-white text-xs font-semibold rounded-lg cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                Renew / Upgrade via UPI QR
+              </button>
+            )}
+          </div>
         </div>
       )}
 

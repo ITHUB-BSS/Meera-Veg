@@ -649,7 +649,7 @@ service cloud.firestore {
 
     function isValidSubscriptionInvoice(data) {
       return data.keys().hasAll(['invoiceNumber', 'restaurantId', 'hotelName', 'planName', 'billingCycle', 'amountInr', 'paymentMethod', 'periodStart', 'periodEnd', 'status', 'createdAt', 'updatedAt', 'createdBy'])
-        && data.keys().hasOnly(['invoiceNumber', 'restaurantId', 'hotelName', 'planId', 'planName', 'billingCycle', 'amountInr', 'paymentMethod', 'paymentRef', 'periodStart', 'periodEnd', 'status', 'createdAt', 'updatedAt', 'createdBy'])
+        && data.keys().hasOnly(['invoiceNumber', 'restaurantId', 'hotelName', 'planId', 'planName', 'billingCycle', 'amountInr', 'paymentMethod', 'paymentRef', 'upiId', 'utrNumber', 'submittedByUid', 'verifiedByUid', 'notes', 'periodStart', 'periodEnd', 'status', 'createdAt', 'updatedAt', 'createdBy'])
         && isValidString(data.invoiceNumber, 3, 40)
         && isValidId(data.restaurantId)
         && isValidString(data.hotelName, 2, 120)
@@ -659,9 +659,25 @@ service cloud.firestore {
         && data.amountInr is number && data.amountInr >= 0
         && data.paymentMethod in ['RAZORPAY', 'DIRECT_UPI', 'CASH', 'MANUAL']
         && isValidOptString(data, 'paymentRef', 120)
+        && isValidOptString(data, 'upiId', 100)
+        && isValidOptString(data, 'utrNumber', 80)
+        && isValidOptString(data, 'submittedByUid', 128)
+        && isValidOptString(data, 'verifiedByUid', 128)
+        && isValidOptString(data, 'notes', 300)
         && isValidString(data.periodStart, 4, 64)
         && isValidString(data.periodEnd, 4, 64)
         && data.status in ['PAID', 'PENDING', 'FAILED']
+        && isValidString(data.createdBy, 1, 128);
+    }
+
+    function isValidPlatformBilling(data) {
+      return data.keys().hasAll(['saasUpiId', 'saasPayeeName', 'status', 'createdAt', 'updatedAt', 'createdBy'])
+        && data.keys().hasOnly(['saasUpiId', 'saasPayeeName', 'supportEmail', 'supportPhone', 'status', 'createdAt', 'updatedAt', 'createdBy'])
+        && isValidString(data.saasUpiId, 5, 100)
+        && isValidString(data.saasPayeeName, 2, 120)
+        && isValidOptString(data, 'supportEmail', 160)
+        && isValidOptString(data, 'supportPhone', 20)
+        && data.status == 'ACTIVE'
         && isValidString(data.createdBy, 1, 128);
     }
 
@@ -1148,8 +1164,29 @@ service cloud.firestore {
       allow get: if isVerifiedUser() && isValidId(invoiceId) && (isSuperAdmin() || isOwnerOf(existing().restaurantId));
       allow list: if isVerifiedUser() && (isSuperAdmin() || isOwnerOf(existing().restaurantId));
       allow create: if isVerifiedUser() && isValidId(invoiceId) && isValidSubscriptionInvoice(incoming()) && isValidCreateTimestamps(incoming())
-        && isSuperAdmin();
+        && (
+          isSuperAdmin() ||
+          (isOwnerOf(incoming().restaurantId) &&
+           incoming().status == 'PENDING' &&
+           incoming().paymentMethod == 'DIRECT_UPI' &&
+           incoming().createdBy == request.auth.uid &&
+           (!('submittedByUid' in incoming()) || incoming().submittedByUid == request.auth.uid) &&
+           !('verifiedByUid' in incoming()) &&
+           'utrNumber' in incoming() &&
+           isValidString(incoming().utrNumber, 6, 80))
+        );
       allow update: if isVerifiedUser() && isValidId(invoiceId) && isValidSubscriptionInvoice(incoming()) && isValidUpdateTimestamps(incoming())
+        && incoming().restaurantId == existing().restaurantId
+        && isSuperAdmin();
+      allow delete: if false;
+    }
+
+    match /platformBilling/{billingId} {
+      allow get: if isVerifiedUser() && isValidId(billingId);
+      allow list: if isVerifiedUser() && isSuperAdmin();
+      allow create: if isVerifiedUser() && isValidId(billingId) && isValidPlatformBilling(incoming()) && isValidCreateTimestamps(incoming())
+        && isSuperAdmin();
+      allow update: if isVerifiedUser() && isValidId(billingId) && isValidPlatformBilling(incoming()) && isValidUpdateTimestamps(incoming())
         && isSuperAdmin();
       allow delete: if false;
     }

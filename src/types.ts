@@ -4,6 +4,8 @@ export const DEFAULT_BRANCH_ID = 'hadapsar-pune';
 export const RESTAURANT_ID = DEFAULT_RESTAURANT_ID;
 export const BRANCH_ID = DEFAULT_BRANCH_ID;
 export const SUPER_ADMIN_EMAIL = 'businesssoftsolutions@gmail.com';
+export const SAAS_ADMIN_UPI_ID = 'businesssoftsolutions@sbi';
+export const SAAS_ADMIN_PAYEE_NAME = 'Business Soft Solutions';
 export const OFFICIAL_MENU_PDF_URL = 'https://meeraveg.in/wp-content/uploads/2026/08/Meera-Non-AC-Menu.pdf';
 
 export type AppEnvironment = 'TEST' | 'LIVE';
@@ -592,6 +594,18 @@ export interface TenantSubscriptionDoc {
   createdBy: string;
 }
 
+export interface PlatformBillingDoc {
+  id: string;
+  saasUpiId: string;
+  saasPayeeName: string;
+  supportEmail?: string;
+  supportPhone?: string;
+  status: 'ACTIVE';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  createdBy: string;
+}
+
 export interface SubscriptionInvoiceDoc {
   id: string;
   invoiceNumber: string;
@@ -603,12 +617,24 @@ export interface SubscriptionInvoiceDoc {
   amountInr: number;
   paymentMethod: 'RAZORPAY' | 'DIRECT_UPI' | 'CASH' | 'MANUAL';
   paymentRef?: string;
+  upiId?: string;
+  utrNumber?: string;
+  submittedByUid?: string;
+  verifiedByUid?: string;
+  notes?: string;
   periodStart: string;
   periodEnd: string;
   status: 'PAID' | 'PENDING' | 'FAILED';
   createdAt?: unknown;
   updatedAt?: unknown;
   createdBy: string;
+}
+
+export function getSubscriptionDaysLeft(expiresAt?: string): number {
+  if (!expiresAt) return 0;
+  const expMs = new Date(expiresAt).getTime();
+  if (!Number.isFinite(expMs)) return 0;
+  return Math.ceil((expMs - Date.now()) / (24 * 60 * 60 * 1000));
 }
 
 export function formatInr(amount: number | undefined | null): string {

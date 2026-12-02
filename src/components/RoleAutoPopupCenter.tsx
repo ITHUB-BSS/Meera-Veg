@@ -31,14 +31,23 @@ import {
   type PaymentDoc,
   type RestaurantDoc,
   type SettingsDoc,
+  type SubscriptionInvoiceDoc,
+  type SubscriptionPlanDoc,
+  type TenantSubscriptionDoc,
   type UserRole,
   formatDateIST,
   formatInr,
   formatTimeIST,
+  getSubscriptionDaysLeft,
   getTenantCustomerDocId,
   PLATFORM_NAME,
+  SAAS_ADMIN_UPI_ID,
 } from '../types';
-import { updateKitchenTicketStatus, updateOrderStatus } from '../services/posService';
+import {
+  approveSubscriptionPaymentInvoice,
+  updateKitchenTicketStatus,
+  updateOrderStatus,
+} from '../services/posService';
 import { playNotificationChime } from '../utils/exportUtils';
 
 export interface RoleAutoPopupCenterProps {
@@ -51,8 +60,11 @@ export interface RoleAutoPopupCenterProps {
   environment: AppEnvironment;
   restaurant: RestaurantDoc | null;
   settings: SettingsDoc | null;
+  subscription?: TenantSubscriptionDoc | null;
+  plans?: SubscriptionPlanDoc[];
   briefingOpenSignal: number;
   onNavigateModule: (moduleId: string, targetTableId?: string) => void;
+  onOpenSubscriptionCheckout?: () => void;
 }
 
 interface LivePopupAlert {
@@ -83,8 +95,11 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
   environment,
   restaurant,
   settings,
+  subscription,
+  plans = [],
   briefingOpenSignal,
   onNavigateModule,
+  onOpenSubscriptionCheckout,
 }) => {
   const hotelName = restaurant?.name || PLATFORM_NAME;
   // Determine effective persona for popups
@@ -127,6 +142,9 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
     whatsappConfigured: boolean;
     geminiConfigured: boolean;
   } | null>(null);
+  const [pendingSubInvoices, setPendingSubInvoices] = useState<SubscriptionInvoiceDoc[]>([]);
+  const pendingSubInvInit = useRef(false);
+  const pendingSubInvIds = useRef<Set<string>>(new Set());
 
   const [dataPrimed, setDataPrimed] = useState(false);
 
@@ -194,6 +212,8 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
     notifSeenIds.current.clear();
     paymentsInit.current = false;
     paymentStatusMap.current.clear();
+    pendingSubInvInit.current = false;
+    pendingSubInvIds.current.clear();
   }, [restaurantId, effectivePersona, environment, user.uid]);
 
   // Auto-open login briefing popup once per login/persona/tenant once initial snapshot arrives
@@ -755,6 +775,50 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
           setDataPrimed(true);
         })
         .catch(() => setDataPrimed(true));
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'subscriptionInvoices'), where('status', '==', 'PENDING')),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => ({ id: d.id, ...d.data() } as SubscriptionInvoiceDoc))
+              .sort((a, b) => String(b.periodStart).localeCompare(String(a.periodStart)));
+
+            if (pendingSubInvInit.current) {
+              list.forEach((inv) => {
+                if (!pendingSubInvIds.current.has(inv.id)) {
+                  pushAlert(
+                    {
+                      id: `sub-upi-${inv.id}`,
+                      category: 'BILLING',
+                      title: `Hotel Subscription UPI · ${formatInr(inv.amountInr)}`,
+                      subtitle: `${inv.hotelName} · ${inv.planName} (${inv.billingCycle})`,
+                      details: `UTR: ${inv.utrNumber || inv.paymentRef || 'Pending'} on ${inv.upiId || SAAS_ADMIN_UPI_ID}`,
+                      accentClass: 'border-amber-400 bg-amber-50/95',
+                      actionLabel: 'Verify & Auto-Start Plan',
+                      onAction: async () => {
+                        await approveSubscriptionPaymentInvoice({
+                          invoice: inv,
+                          plans,
+                          actor: user,
+                        });
+                        dismissAlert(`sub-upi-${inv.id}`);
+                      },
+                      secondaryLabel: 'Super Admin',
+                      onSecondary: () => onNavigateModule('SUPER_ADMIN'),
+                    },
+                    true
+                  );
+                }
+              });
+            }
+            list.forEach((i) => pendingSubInvIds.current.add(i.id));
+            pendingSubInvInit.current = true;
+            setPendingSubInvoices(list);
+          },
+          () => {}
+        )
+      );
     }
 
     return () => {
@@ -1157,6 +1221,34 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
                     </div>
                   </div>
                 </div>
+                {subscription &&
+                  (subscription.status === 'TRIAL' || subscription.status === 'PAST_DUE') &&
+                  getSubscriptionDaysLeft(subscription.expiresAt) <= 7 && (
+                    <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-3">
+                      <div className="text-xs text-amber-950">
+                        <div className="font-bold">
+                          {subscription.status === 'TRIAL'
+                            ? `14-Day Trial Ends in ${Math.max(0, getSubscriptionDaysLeft(subscription.expiresAt))} Day(s)`
+                            : 'Subscription Renewal Due'}
+                        </div>
+                        <div className="mt-0.5">
+                          Scan UPI QR ({SAAS_ADMIN_UPI_ID}) to activate your {subscription.planName} plan automatically.
+                        </div>
+                      </div>
+                      {onOpenSubscriptionCheckout && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowBriefingModal(false);
+                            onOpenSubscriptionCheckout();
+                          }}
+                          className="px-3.5 py-2 bg-[#1B4D3E] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                        >
+                          Pay via UPI QR
+                        </button>
+                      )}
+                    </div>
+                  )}
                 <div className="flex flex-wrap justify-end gap-2">
                   <button
                     type="button"
@@ -1191,12 +1283,47 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
                     <div className="font-mono text-lg font-bold text-zinc-900 mt-1">{environment} MODE</div>
                   </div>
                   <div className="p-4 rounded-xl border border-zinc-200 bg-zinc-50">
-                    <div className="text-xs text-zinc-500">Customer PII &amp; Support Access</div>
-                    <div className="font-mono text-lg font-bold text-zinc-900 mt-1">
-                      {restaurant?.supportAccessGranted ? 'GRANTED' : 'LOCKED'}
+                    <div className="text-xs text-zinc-500">Pending UPI Approvals</div>
+                    <div className="font-mono text-lg font-bold text-amber-700 mt-1">
+                      {pendingSubInvoices.length}
                     </div>
                   </div>
                 </div>
+                {pendingSubInvoices.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-amber-900 uppercase tracking-wide">
+                      Pending Subscription UPI Receipts ({SAAS_ADMIN_UPI_ID})
+                    </div>
+                    {pendingSubInvoices.slice(0, 3).map((inv) => (
+                      <div
+                        key={inv.id}
+                        className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <div className="font-semibold text-zinc-900">
+                            {inv.hotelName} · {formatInr(inv.amountInr)}
+                          </div>
+                          <div className="text-zinc-600 font-mono">
+                            {inv.planName} · UTR: {inv.utrNumber || inv.paymentRef}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await approveSubscriptionPaymentInvoice({
+                              invoice: inv,
+                              plans,
+                              actor: user,
+                            });
+                          }}
+                          className="px-3 py-1.5 bg-[#1B4D3E] text-white font-semibold rounded-lg cursor-pointer shrink-0"
+                        >
+                          Verify &amp; Start
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {serverHealth && (
                   <div className="p-3.5 rounded-xl border border-zinc-200 text-xs text-zinc-600 flex flex-wrap gap-4">
                     <span>Razorpay: {serverHealth.razorpayConfigured ? 'Configured' : 'Sandbox'}</span>

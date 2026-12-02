@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
+import QRCode from 'qrcode';
 import {
   Activity,
   ArrowRight,
@@ -11,6 +12,7 @@ import {
   PauseCircle,
   PlayCircle,
   Plus,
+  QrCode,
   Receipt,
   Search,
   Server,
@@ -22,6 +24,7 @@ import {
   type AppEnvironment,
   type AuditLogDoc,
   type BillingCycle,
+  type PlatformBillingDoc,
   type RestaurantDoc,
   type SubscriptionInvoiceDoc,
   type SubscriptionPlanDoc,
@@ -32,12 +35,17 @@ import {
   formatDateTimeIST,
   formatInr,
   PLATFORM_NAME,
+  SAAS_ADMIN_PAYEE_NAME,
+  SAAS_ADMIN_UPI_ID,
 } from '../types';
 import {
+  approveSubscriptionPaymentInvoice,
   DEFAULT_SUBSCRIPTION_PLANS,
   ensureDefaultSubscriptionPlans,
   recordSubscriptionPayment,
+  rejectSubscriptionPaymentInvoice,
   updateTenantSubscription,
+  upsertPlatformBilling,
   upsertSubscriptionPlan,
 } from '../services/posService';
 import { HotelOnboardingModal } from './HotelOnboardingModal';
@@ -88,6 +96,11 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   const [savingAction, setSavingAction] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
 
+  // Platform SaaS UPI QR collection settings (default: businesssoftsolutions@sbi)
+  const [saasUpiId, setSaasUpiId] = useState(SAAS_ADMIN_UPI_ID);
+  const [saasPayeeName, setSaasPayeeName] = useState(SAAS_ADMIN_PAYEE_NAME);
+  const [saasQrDataUrl, setSaasQrDataUrl] = useState('');
+
   // Plan editor state
   const [editingPlan, setEditingPlan] = useState<SubscriptionPlanDoc | null>(null);
 
@@ -132,13 +145,33 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
       (err) => handleFirestoreError(err, OperationType.LIST, 'subscriptionInvoices')
     );
 
+    const unsubPlatformBilling = onSnapshot(
+      doc(db, 'platformBilling', 'default'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as PlatformBillingDoc;
+          if (data.saasUpiId) setSaasUpiId(data.saasUpiId);
+          if (data.saasPayeeName) setSaasPayeeName(data.saasPayeeName);
+        }
+      },
+      () => {}
+    );
+
     return () => {
       unsubRests();
       unsubSubs();
       unsubPlans();
       unsubInvoices();
+      unsubPlatformBilling();
     };
   }, []);
+
+  useEffect(() => {
+    const uri = `upi://pay?pa=${encodeURIComponent(saasUpiId.trim() || SAAS_ADMIN_UPI_ID)}&pn=${encodeURIComponent(saasPayeeName.trim() || SAAS_ADMIN_PAYEE_NAME)}&cu=INR`;
+    QRCode.toDataURL(uri, { width: 200, margin: 2 })
+      .then(setSaasQrDataUrl)
+      .catch(() => setSaasQrDataUrl(''));
+  }, [saasUpiId, saasPayeeName]);
 
   useEffect(() => {
     const targetRestId = activeRestaurantId || DEFAULT_RESTAURANT_ID;
@@ -305,6 +338,59 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
     }
   }
 
+  async function handleApprovePendingInvoice(inv: SubscriptionInvoiceDoc) {
+    setSavingAction(true);
+    try {
+      const res = await approveSubscriptionPaymentInvoice({
+        invoice: inv,
+        plans: effectivePlans,
+        actor: user,
+      });
+      setToastMsg(
+        `Verified UTR ${inv.utrNumber || inv.paymentRef || ''} for ${inv.hotelName}. Selected ${inv.planName} plan activated until ${formatDateIST(res.periodEnd)}.`
+      );
+    } catch (err) {
+      setToastMsg(err instanceof Error ? err.message : 'Unable to approve UPI payment.');
+    } finally {
+      setSavingAction(false);
+    }
+  }
+
+  async function handleRejectPendingInvoice(inv: SubscriptionInvoiceDoc) {
+    setSavingAction(true);
+    try {
+      await rejectSubscriptionPaymentInvoice({ invoice: inv, actor: user });
+      setToastMsg(`Declined pending UPI submission ${inv.invoiceNumber}.`);
+    } catch (err) {
+      setToastMsg(err instanceof Error ? err.message : 'Unable to reject pending submission.');
+    } finally {
+      setSavingAction(false);
+    }
+  }
+
+  async function handleSavePlatformBilling(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingAction(true);
+    try {
+      await upsertPlatformBilling({
+        saasUpiId,
+        saasPayeeName,
+        supportEmail: user.email || '',
+        actor: user,
+      });
+      setToastMsg(`Saved SaaS UPI collection ID: ${saasUpiId.trim()}`);
+    } catch (err) {
+      setToastMsg(err instanceof Error ? err.message : 'Unable to save SaaS UPI settings.');
+    } finally {
+      setSavingAction(false);
+    }
+  }
+
+  const pendingUpiInvoices = useMemo(
+    () => invoices.filter((i) => i.status === 'PENDING'),
+    [invoices]
+  );
+
   const statusBadge = (status?: SubscriptionStatus) => {
     switch (status) {
       case 'ACTIVE':
@@ -385,6 +471,66 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Pending UPI Payment Verifications Alert */}
+      {pendingUpiInvoices.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <QrCode className="w-5 h-5 text-amber-800" />
+              <div>
+                <h2 className="font-display text-base font-bold text-zinc-900">
+                  Pending Hotel UPI Payments on {saasUpiId} ({pendingUpiInvoices.length})
+                </h2>
+                <p className="text-xs text-amber-900">
+                  Verify the UTR reference in your SBI / UPI app and click Approve to auto-start the hotel&apos;s selected plan immediately.
+                </p>
+              </div>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {pendingUpiInvoices.map((inv) => (
+              <div
+                key={inv.id}
+                className="bg-white border border-amber-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div>
+                  <div className="font-semibold text-zinc-900 text-sm">
+                    {inv.hotelName} ·{' '}
+                    <span className="font-mono text-[#1B4D3E]">{formatInr(inv.amountInr)}</span>
+                  </div>
+                  <div className="text-zinc-600 mt-0.5">
+                    Selected Plan: <strong>{inv.planName} ({inv.billingCycle})</strong> · UTR:{' '}
+                    <span className="font-mono font-bold text-zinc-900">
+                      {inv.utrNumber || inv.paymentRef || '—'}
+                    </span>{' '}
+                    · Invoice: <span className="font-mono">{inv.invoiceNumber}</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingAction}
+                    onClick={() => void handleApprovePendingInvoice(inv)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#1B4D3E] hover:bg-[#153e32] text-white font-semibold rounded-lg cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Verify UTR &amp; Auto-Start Plan
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingAction}
+                    onClick={() => void handleRejectPendingInvoice(inv)}
+                    className="px-3 py-2 border border-red-200 text-red-700 hover:bg-red-50 font-medium rounded-lg cursor-pointer"
+                  >
+                    Decline
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Sub-navigation */}
       <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 pb-3">
@@ -547,55 +693,111 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
         </div>
       )}
 
-      {/* SECTION 2: SUBSCRIPTION PLANS */}
+      {/* SECTION 2: SUBSCRIPTION PLANS & SAAS UPI COLLECTION */}
       {section === 'PLANS' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {effectivePlans.map((plan) => (
-            <div
-              key={plan.planId}
-              className="bg-white border border-zinc-200 rounded-xl p-5 flex flex-col justify-between space-y-4"
-            >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded bg-zinc-100 text-zinc-700">
-                    {plan.code}
-                  </span>
-                  <span className="text-[11px] font-semibold text-emerald-700">
-                    {plan.isActive ? 'ACTIVE' : 'INACTIVE'}
-                  </span>
-                </div>
-                <h3 className="font-display text-lg font-bold text-zinc-900">{plan.name}</h3>
-                <p className="text-xs text-zinc-500">{plan.description}</p>
-                <div className="pt-2 flex items-baseline gap-3">
-                  <span className="font-mono text-2xl font-bold text-zinc-900">
-                    {formatInr(plan.monthlyPriceInr)}
-                    <span className="text-xs font-normal text-zinc-500">/mo</span>
-                  </span>
-                  <span className="font-mono text-xs text-zinc-500">
-                    or {formatInr(plan.annualPriceInr)}/yr
-                  </span>
-                </div>
-                <div className="text-xs font-medium text-zinc-700 pt-1">
-                  Limits: {plan.maxTables} Tables · {plan.maxStaff} Staff
-                </div>
-                <ul className="space-y-1.5 pt-2 border-t border-zinc-100 text-xs text-zinc-600">
-                  {(plan.features || []).map((f, idx) => (
-                    <li key={idx} className="flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                      <span>{f}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingPlan(plan)}
-                className="w-full py-2 text-xs font-semibold text-zinc-800 border border-zinc-300 rounded-lg hover:bg-zinc-50 cursor-pointer"
-              >
-                Edit Pricing &amp; Limits
-              </button>
+        <div className="space-y-6">
+          <form
+            onSubmit={handleSavePlatformBilling}
+            className="bg-white border border-zinc-200 rounded-xl p-5 flex flex-col md:flex-row items-center gap-6"
+          >
+            <div className="w-28 h-28 rounded-xl border border-zinc-200 bg-white flex items-center justify-center shrink-0 overflow-hidden">
+              {saasQrDataUrl ? (
+                <img src={saasQrDataUrl} alt={`SaaS UPI QR ${saasUpiId}`} className="w-full h-full object-contain" />
+              ) : (
+                <QrCode className="w-8 h-8 text-zinc-300" />
+              )}
             </div>
-          ))}
+            <div className="flex-1 w-full space-y-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-zinc-900">
+                  SaaS Admin Subscription Collection UPI QR
+                </h3>
+                <p className="text-xs text-zinc-500">
+                  Shown automatically to all hotel owners when their 14-day trial is expiring or when renewing a plan.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-end">
+                <div>
+                  <label className="block font-medium text-zinc-700 mb-1">SaaS UPI ID</label>
+                  <input
+                    type="text"
+                    required
+                    value={saasUpiId}
+                    onChange={(e) => setSaasUpiId(e.target.value)}
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-zinc-700 mb-1">Payee Display Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={saasPayeeName}
+                    onChange={(e) => setSaasPayeeName(e.target.value)}
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <button
+                    type="submit"
+                    disabled={savingAction}
+                    className="w-full px-4 py-2 bg-[#1B4D3E] hover:bg-[#153e32] text-white font-semibold rounded-lg cursor-pointer"
+                  >
+                    Save SaaS UPI Config
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {effectivePlans.map((plan) => (
+              <div
+                key={plan.planId}
+                className="bg-white border border-zinc-200 rounded-xl p-5 flex flex-col justify-between space-y-4"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded bg-zinc-100 text-zinc-700">
+                      {plan.code}
+                    </span>
+                    <span className="text-[11px] font-semibold text-emerald-700">
+                      {plan.isActive ? 'ACTIVE' : 'INACTIVE'}
+                    </span>
+                  </div>
+                  <h3 className="font-display text-lg font-bold text-zinc-900">{plan.name}</h3>
+                  <p className="text-xs text-zinc-500">{plan.description}</p>
+                  <div className="pt-2 flex items-baseline gap-3">
+                    <span className="font-mono text-2xl font-bold text-zinc-900">
+                      {formatInr(plan.monthlyPriceInr)}
+                      <span className="text-xs font-normal text-zinc-500">/mo</span>
+                    </span>
+                    <span className="font-mono text-xs text-zinc-500">
+                      or {formatInr(plan.annualPriceInr)}/yr
+                    </span>
+                  </div>
+                  <div className="text-xs font-medium text-zinc-700 pt-1">
+                    Limits: {plan.maxTables} Tables · {plan.maxStaff} Staff
+                  </div>
+                  <ul className="space-y-1.5 pt-2 border-t border-zinc-100 text-xs text-zinc-600">
+                    {(plan.features || []).map((f, idx) => (
+                      <li key={idx} className="flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                        <span>{f}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingPlan(plan)}
+                  className="w-full py-2 text-xs font-semibold text-zinc-800 border border-zinc-300 rounded-lg hover:bg-zinc-50 cursor-pointer"
+                >
+                  Edit Pricing &amp; Limits
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -607,7 +809,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
           </h2>
           {invoices.length === 0 ? (
             <p className="text-xs text-zinc-500 py-6 text-center">
-              No subscription payments recorded yet. Click "Renew / Pay" on any hotel to record a subscription invoice.
+              No subscription payments recorded yet. Click &quot;Renew / Pay&quot; on any hotel to record a subscription invoice.
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -617,9 +819,10 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                     <th className="py-2 pr-3">Invoice #</th>
                     <th className="py-2 pr-3">Hotel</th>
                     <th className="py-2 pr-3">Plan / Cycle</th>
-                    <th className="py-2 pr-3">Method / Ref</th>
+                    <th className="py-2 pr-3">Method / UTR</th>
                     <th className="py-2 pr-3">Period</th>
-                    <th className="py-2 text-right">Amount</th>
+                    <th className="py-2 pr-3">Status</th>
+                    <th className="py-2 text-right">Amount / Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
@@ -633,13 +836,38 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
                         {inv.planName} ({inv.billingCycle})
                       </td>
                       <td className="py-2.5 pr-3 font-mono text-zinc-600">
-                        {inv.paymentMethod} {inv.paymentRef ? `· ${inv.paymentRef}` : ''}
+                        {inv.paymentMethod} {inv.utrNumber || inv.paymentRef ? `· ${inv.utrNumber || inv.paymentRef}` : ''}
                       </td>
                       <td className="py-2.5 pr-3 font-mono text-zinc-500">
                         {formatDateIST(inv.periodStart)} → {formatDateIST(inv.periodEnd)}
                       </td>
+                      <td className="py-2.5 pr-3">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded font-mono text-[10px] font-semibold ${
+                            inv.status === 'PAID'
+                              ? 'bg-emerald-50 text-emerald-800'
+                              : inv.status === 'PENDING'
+                                ? 'bg-amber-50 text-amber-800'
+                                : 'bg-red-50 text-red-700'
+                          }`}
+                        >
+                          {inv.status}
+                        </span>
+                      </td>
                       <td className="py-2.5 text-right font-mono font-bold text-zinc-900">
-                        {formatInr(inv.amountInr)}
+                        <div className="inline-flex items-center gap-2">
+                          <span>{formatInr(inv.amountInr)}</span>
+                          {inv.status === 'PENDING' && (
+                            <button
+                              type="button"
+                              disabled={savingAction}
+                              onClick={() => void handleApprovePendingInvoice(inv)}
+                              className="px-2 py-1 bg-[#1B4D3E] text-white text-[11px] font-sans font-semibold rounded cursor-pointer"
+                            >
+                              Verify &amp; Start
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}

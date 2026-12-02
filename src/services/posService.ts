@@ -26,6 +26,7 @@ import {
   type PaymentStatus,
   type RestaurantDoc,
   type SettingsDoc,
+  type SubscriptionInvoiceDoc,
   type SubscriptionPlanDoc,
   type SubscriptionPlanTier,
   type SubscriptionStatus,
@@ -35,6 +36,8 @@ import {
   DEFAULT_RESTAURANT_ID,
   OFFICIAL_MENU_PDF_URL,
   PLATFORM_NAME,
+  SAAS_ADMIN_PAYEE_NAME,
+  SAAS_ADMIN_UPI_ID,
   SUPER_ADMIN_EMAIL,
   getTenantCustomerDocId,
   getTenantPublicBrandingDocId,
@@ -1018,6 +1021,218 @@ export async function recordSubscriptionPayment(params: {
     return { invoiceNumber, periodEnd };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `subscriptionInvoices/${invId}`);
+  }
+}
+
+export async function submitOwnerSubscriptionUpiPayment(params: {
+  restaurantId: string;
+  hotelName: string;
+  plan: Pick<SubscriptionPlanDoc, 'planId' | 'code' | 'name' | 'monthlyPriceInr' | 'annualPriceInr' | 'maxTables' | 'maxStaff'>;
+  billingCycle: BillingCycle;
+  amountInr: number;
+  upiId?: string;
+  utrNumber: string;
+  actor: User;
+}): Promise<{ invoiceId: string; invoiceNumber: string }> {
+  const cleanUtr = params.utrNumber.trim();
+  if (cleanUtr.length < 6) {
+    throw new Error('Please enter a valid 12-digit UPI UTR / Transaction Reference number.');
+  }
+  const now = new Date();
+  const days = params.billingCycle === 'ANNUAL' ? 365 : 30;
+  const periodStart = now.toISOString();
+  const periodEnd = addDaysIso(now, days);
+  const invId = makeId('SUBUPI');
+  const invoiceNumber = `MH-UPI-${now.getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
+  const targetUpiId = (params.upiId || SAAS_ADMIN_UPI_ID).trim().slice(0, 100);
+
+  try {
+    await setDoc(doc(db, 'subscriptionInvoices', invId), {
+      invoiceNumber,
+      restaurantId: params.restaurantId,
+      hotelName: params.hotelName.trim().slice(0, 120),
+      planId: params.plan.planId,
+      planName: params.plan.name,
+      billingCycle: params.billingCycle,
+      amountInr: Number(params.amountInr),
+      paymentMethod: 'DIRECT_UPI',
+      paymentRef: cleanUtr.slice(0, 120),
+      upiId: targetUpiId,
+      utrNumber: cleanUtr.slice(0, 80),
+      submittedByUid: params.actor.uid,
+      notes: `Submitted by owner via UPI QR (${targetUpiId}) — pending verification`,
+      periodStart,
+      periodEnd,
+      status: 'PENDING',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      createdBy: params.actor.uid,
+    });
+
+    await logAuditEvent({
+      restaurantId: params.restaurantId,
+      environment: 'LIVE',
+      actorUid: params.actor.uid,
+      actorEmail: params.actor.email || '',
+      actorRole: 'OWNER',
+      action: 'SUBMIT_SUBSCRIPTION_UPI',
+      entityType: 'subscriptionInvoice',
+      entityId: invId,
+      summary: `Submitted ₹${Number(params.amountInr).toFixed(2)} UPI UTR ${cleanUtr} for ${params.plan.name} (${params.billingCycle}).`,
+    });
+
+    return { invoiceId: invId, invoiceNumber };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `subscriptionInvoices/${invId}`);
+  }
+}
+
+export async function approveSubscriptionPaymentInvoice(params: {
+  invoice: SubscriptionInvoiceDoc;
+  plans: Array<Pick<SubscriptionPlanDoc, 'planId' | 'code' | 'name' | 'monthlyPriceInr' | 'annualPriceInr' | 'maxTables' | 'maxStaff'>>;
+  actor: User;
+}): Promise<{ periodEnd: string }> {
+  const { invoice, plans, actor } = params;
+  const fallbackPlan =
+    DEFAULT_SUBSCRIPTION_PLANS.find((p) => p.planId === invoice.planId) ||
+    DEFAULT_SUBSCRIPTION_PLANS[1] ||
+    DEFAULT_SUBSCRIPTION_PLANS[0];
+  const matchedPlan =
+    plans.find((p) => p.planId === invoice.planId) || fallbackPlan;
+
+  const now = new Date();
+  const days = invoice.billingCycle === 'ANNUAL' ? 365 : 30;
+  const periodStart = now.toISOString();
+  const periodEnd = addDaysIso(now, days);
+
+  try {
+    const subRef = doc(db, 'subscriptions', invoice.restaurantId);
+    const subSnap = await getDoc(subRef);
+    const batch = writeBatch(db);
+
+    batch.update(doc(db, 'subscriptionInvoices', invoice.id), {
+      status: 'PAID',
+      verifiedByUid: actor.uid,
+      periodStart,
+      periodEnd,
+      notes: `Verified UPI payment (${invoice.utrNumber || invoice.paymentRef || 'UPI'}) — plan auto-started`,
+      updatedAt: serverTimestamp(),
+    });
+
+    const subPayload = {
+      restaurantId: invoice.restaurantId,
+      hotelName: invoice.hotelName.slice(0, 120),
+      planId: matchedPlan.planId,
+      planName: matchedPlan.name,
+      code: matchedPlan.code,
+      billingCycle: invoice.billingCycle,
+      amountInr: Number(invoice.amountInr),
+      status: 'ACTIVE' as const,
+      startsAt: periodStart,
+      expiresAt: periodEnd,
+      maxTables: matchedPlan.maxTables,
+      maxStaff: matchedPlan.maxStaff,
+      autoRenew: true,
+      lastPaymentRef: (invoice.utrNumber || invoice.paymentRef || invoice.invoiceNumber).slice(0, 120),
+      notes: `Auto-activated on verified UPI payment (${invoice.invoiceNumber})`,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (subSnap.exists()) {
+      batch.update(subRef, subPayload);
+    } else {
+      batch.set(subRef, {
+        ...subPayload,
+        createdAt: serverTimestamp(),
+        createdBy: actor.uid,
+      });
+    }
+
+    batch.update(doc(db, 'restaurants', invoice.restaurantId), {
+      planId: matchedPlan.planId,
+      subscriptionStatus: 'ACTIVE',
+      status: 'ACTIVE',
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    await logAuditEvent({
+      restaurantId: invoice.restaurantId,
+      environment: 'LIVE',
+      actorUid: actor.uid,
+      actorEmail: actor.email || '',
+      actorRole: 'BSS_SUPER_ADMIN',
+      action: 'ACTIVATE_SUBSCRIPTION_UPI',
+      entityType: 'subscriptionInvoice',
+      entityId: invoice.id,
+      summary: `Verified UTR ${invoice.utrNumber || invoice.paymentRef || ''} and activated ${matchedPlan.name} (${invoice.billingCycle}) for ${invoice.hotelName}.`,
+    });
+
+    return { periodEnd };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `subscriptionInvoices/${invoice.id}`);
+  }
+}
+
+export async function rejectSubscriptionPaymentInvoice(params: {
+  invoice: SubscriptionInvoiceDoc;
+  reason?: string;
+  actor: User;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'subscriptionInvoices', params.invoice.id), {
+      status: 'FAILED',
+      verifiedByUid: params.actor.uid,
+      notes: (params.reason || 'UTR verification declined by SaaS Admin').slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+      restaurantId: params.invoice.restaurantId,
+      environment: 'LIVE',
+      actorUid: params.actor.uid,
+      actorEmail: params.actor.email || '',
+      actorRole: 'BSS_SUPER_ADMIN',
+      action: 'REJECT_SUBSCRIPTION_UPI',
+      entityType: 'subscriptionInvoice',
+      entityId: params.invoice.id,
+      summary: `Declined pending UPI submission ${params.invoice.invoiceNumber} (${params.invoice.utrNumber || ''}).`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `subscriptionInvoices/${params.invoice.id}`);
+  }
+}
+
+export async function upsertPlatformBilling(params: {
+  saasUpiId: string;
+  saasPayeeName: string;
+  supportEmail?: string;
+  supportPhone?: string;
+  actor: User;
+}): Promise<void> {
+  const ref = doc(db, 'platformBilling', 'default');
+  try {
+    const snap = await getDoc(ref);
+    const payload = {
+      saasUpiId: (params.saasUpiId || SAAS_ADMIN_UPI_ID).trim().slice(0, 100),
+      saasPayeeName: (params.saasPayeeName || SAAS_ADMIN_PAYEE_NAME).trim().slice(0, 120),
+      supportEmail: (params.supportEmail || SUPER_ADMIN_EMAIL).trim().slice(0, 160),
+      supportPhone: (params.supportPhone || '').trim().slice(0, 20),
+      status: 'ACTIVE' as const,
+      updatedAt: serverTimestamp(),
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        createdBy: params.actor.uid,
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'platformBilling/default');
   }
 }
 

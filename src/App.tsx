@@ -10,6 +10,7 @@ import {
   MapPin,
   Phone,
   Plus,
+  QrCode,
   ShieldCheck,
   Sparkles,
   UtensilsCrossed,
@@ -18,6 +19,7 @@ import { auth, db, googleProvider, handleFirestoreError, OperationType } from '.
 import {
   type AppEnvironment,
   type BranchDoc,
+  type PlatformBillingDoc,
   type PublicBrandingDoc,
   type RestaurantDoc,
   type SettingsDoc,
@@ -27,9 +29,11 @@ import {
   DEFAULT_BRANCH_ID,
   DEFAULT_RESTAURANT_ID,
   formatDateTimeIST,
+  getSubscriptionDaysLeft,
   getTenantPublicBrandingDocId,
   getTenantSettingsDocId,
   PLATFORM_NAME,
+  SAAS_ADMIN_UPI_ID,
   SUPER_ADMIN_EMAIL,
 } from './types';
 import { bootstrapMeeraVegIfNeeded, ensureUserAndRole } from './services/posService';
@@ -44,6 +48,7 @@ import { AdminSettings } from './components/AdminSettings';
 import { SuperAdminConsole } from './components/SuperAdminConsole';
 import { RoleAutoPopupCenter } from './components/RoleAutoPopupCenter';
 import { HotelOnboardingModal } from './components/HotelOnboardingModal';
+import { SubscriptionCheckoutModal } from './components/SubscriptionCheckoutModal';
 
 type ActiveModule =
   | 'MANAGER_FLOOR'
@@ -145,10 +150,12 @@ export default function App() {
   const [publicBranding, setPublicBranding] = useState<PublicBrandingDoc | null>(null);
   const [subscription, setSubscription] = useState<TenantSubscriptionDoc | null>(null);
   const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlanDoc[]>([]);
+  const [platformBilling, setPlatformBilling] = useState<PlatformBillingDoc | null>(null);
   const [availableRestaurants, setAvailableRestaurants] = useState<RestaurantDoc[]>([]);
   const [restaurantChecked, setRestaurantChecked] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [subscriptionCheckoutOpen, setSubscriptionCheckoutOpen] = useState(false);
 
   const [activeModule, setActiveModule] = useState<ActiveModule>(
     isQrEntry ? 'CUSTOMER_PORTAL' : 'MANAGER_FLOOR'
@@ -318,11 +325,24 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'subscriptionPlans')
     );
 
+    const unsubPlatformBilling = onSnapshot(
+      doc(db, 'platformBilling', 'default'),
+      (snap) => {
+        setPlatformBilling(
+          snap.exists() ? ({ id: snap.id, ...snap.data() } as PlatformBillingDoc) : null
+        );
+      },
+      () => {
+        setPlatformBilling(null);
+      }
+    );
+
     return () => {
       unsubRest();
       unsubBranch();
       unsubSettings();
       unsubPlans();
+      unsubPlatformBilling();
     };
   }, [authReady, user, activeRestaurantId, activeBranchId]);
 
@@ -449,8 +469,14 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
       const message = err instanceof Error ? err.message : 'Unable to sign in with Google.';
-      if (!message.includes('popup-closed-by-user')) {
+      if (code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain')) {
+        const host = window.location.hostname || 'this domain';
+        setAuthError(
+          `Domain "${host}" is not authorized for Google Sign-In yet. Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains.`
+        );
+      } else if (!message.includes('popup-closed-by-user')) {
         setAuthError(message);
       }
     } finally {
@@ -650,8 +676,10 @@ export default function App() {
   }
 
   const effectiveSubStatus = subscription?.status || restaurant?.subscriptionStatus;
+  const trialDaysLeft = getSubscriptionDaysLeft(subscription?.expiresAt);
+  const isTrialExpired = subscription?.status === 'TRIAL' && trialDaysLeft <= 0;
   const isSuspendedForUser =
-    (effectiveSubStatus === 'SUSPENDED' || effectiveSubStatus === 'CANCELLED') &&
+    (effectiveSubStatus === 'SUSPENDED' || effectiveSubStatus === 'CANCELLED' || isTrialExpired) &&
     !isSuperAdminUser;
 
   if (isSuspendedForUser) {
@@ -664,7 +692,7 @@ export default function App() {
             </div>
             <div>
               <div className="text-xs font-semibold uppercase tracking-wider text-red-600">
-                Subscription {effectiveSubStatus}
+                {isTrialExpired ? '14-Day Trial Expired' : `Subscription ${effectiveSubStatus}`}
               </div>
               <h1 className="font-display text-xl font-bold text-zinc-900 mt-0.5">
                 {restaurant?.name || PLATFORM_NAME} Workspace Paused
@@ -672,7 +700,9 @@ export default function App() {
               <p className="text-sm text-zinc-600 mt-1.5">
                 {isQrEntry
                   ? 'Digital QR ordering for this hotel is temporarily unavailable. Please contact hotel staff for assistance.'
-                  : `This hotel subscription on ${PLATFORM_NAME} is currently ${effectiveSubStatus?.toLowerCase()}. Please contact your ${PLATFORM_NAME} administrator or renew the subscription to restore live operations.`}
+                  : isOwnerUser
+                    ? `Your hotel trial or subscription on ${PLATFORM_NAME} needs renewal. Scan the official UPI QR (${platformBilling?.saasUpiId || SAAS_ADMIN_UPI_ID}) and submit your UTR to auto-start your selected plan immediately.`
+                    : `This hotel subscription on ${PLATFORM_NAME} is currently ${isTrialExpired ? 'expired' : effectiveSubStatus?.toLowerCase()}. Please ask the hotel owner to renew the subscription.`}
               </p>
             </div>
           </div>
@@ -683,12 +713,22 @@ export default function App() {
             </div>
             {subscription?.planName && (
               <div>
-                Plan: <span className="font-semibold text-zinc-900">{subscription.planName}</span>
+                Selected Plan: <span className="font-semibold text-zinc-900">{subscription.planName} ({subscription.billingCycle})</span>
               </div>
             )}
           </div>
 
-          <div className="flex items-center justify-end">
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
+            {isOwnerUser && !isQrEntry && (
+              <button
+                type="button"
+                onClick={() => setSubscriptionCheckoutOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#1B4D3E] hover:bg-[#153e32] text-white text-sm font-semibold rounded-xl cursor-pointer"
+              >
+                <QrCode className="w-4 h-4" />
+                Pay via UPI QR &amp; Activate
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSignOut}
@@ -699,6 +739,18 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        {subscriptionCheckoutOpen && (
+          <SubscriptionCheckoutModal
+            user={user}
+            restaurantId={activeRestaurantId}
+            restaurant={restaurant}
+            subscription={subscription}
+            plans={subscriptionPlans}
+            platformBilling={platformBilling}
+            onClose={() => setSubscriptionCheckoutOpen(false)}
+          />
+        )}
       </div>
     );
   }
@@ -975,6 +1027,36 @@ export default function App() {
         </div>
       )}
 
+      {/* Owner Trial / Renewal Countdown Banner */}
+      {showStaffShell &&
+        isOwnerUser &&
+        !isSuperAdminUser &&
+        subscription &&
+        (subscription.status === 'TRIAL' || subscription.status === 'PAST_DUE') &&
+        trialDaysLeft <= 7 && (
+          <div className="bg-amber-50 border-b border-amber-200 print:hidden">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+              <div>
+                <span className="font-semibold">
+                  {subscription.status === 'TRIAL'
+                    ? `Trial expires in ${Math.max(0, trialDaysLeft)} day(s)`
+                    : 'Subscription renewal due'}
+                </span>{' '}
+                · Scan UPI QR (<span className="font-mono font-semibold">{platformBilling?.saasUpiId || SAAS_ADMIN_UPI_ID}</span>) to auto-start your{' '}
+                <strong>{subscription.planName}</strong> plan without interruption.
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubscriptionCheckoutOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#1B4D3E] hover:bg-[#153e32] text-white font-semibold whitespace-nowrap cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                Pay via UPI QR &amp; Activate
+              </button>
+            </div>
+          </div>
+        )}
+
       {/* Active Workspace Module */}
       <main className="flex-1">
         {activeModule === 'CUSTOMER_PORTAL' && (
@@ -1067,6 +1149,7 @@ export default function App() {
             settings={settings}
             publicBranding={publicBranding}
             subscription={subscription}
+            onOpenSubscriptionCheckout={() => setSubscriptionCheckoutOpen(true)}
           />
         )}
 
@@ -1091,11 +1174,14 @@ export default function App() {
         environment={environment}
         restaurant={restaurant}
         settings={settings}
+        subscription={subscription}
+        plans={subscriptionPlans}
         briefingOpenSignal={briefingOpenSignal}
         onNavigateModule={(mod, targetTableId) => {
           if (targetTableId) setBillingTargetTableId(targetTableId);
           setActiveModule(mod as ActiveModule);
         }}
+        onOpenSubscriptionCheckout={() => setSubscriptionCheckoutOpen(true)}
       />
 
       {onboardingOpen && (
@@ -1113,6 +1199,18 @@ export default function App() {
             }
             setActiveModule('MANAGER_FLOOR');
           }}
+        />
+      )}
+
+      {subscriptionCheckoutOpen && (
+        <SubscriptionCheckoutModal
+          user={user}
+          restaurantId={activeRestaurantId}
+          restaurant={restaurant}
+          subscription={subscription}
+          plans={subscriptionPlans}
+          platformBilling={platformBilling}
+          onClose={() => setSubscriptionCheckoutOpen(false)}
         />
       )}
     </div>

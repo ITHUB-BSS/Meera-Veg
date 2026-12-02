@@ -682,6 +682,11 @@
         "amountInr": { "type": "number" },
         "paymentMethod": { "type": "string", "enum": ["RAZORPAY", "DIRECT_UPI", "CASH", "MANUAL"] },
         "paymentRef": { "type": "string", "maxLength": 120 },
+        "upiId": { "type": "string", "maxLength": 100 },
+        "utrNumber": { "type": "string", "maxLength": 80 },
+        "submittedByUid": { "type": "string", "maxLength": 128 },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 300 },
         "periodStart": { "type": "string", "maxLength": 64 },
         "periodEnd": { "type": "string", "maxLength": 64 },
         "status": { "type": "string", "enum": ["PAID", "PENDING", "FAILED"] },
@@ -690,6 +695,22 @@
         "createdBy": { "type": "string", "maxLength": 128 }
       },
       "required": ["invoiceNumber", "restaurantId", "hotelName", "planName", "billingCycle", "amountInr", "paymentMethod", "periodStart", "periodEnd", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "PlatformBilling": {
+      "title": "PlatformBilling",
+      "description": "SaaS Super Admin UPI QR collection and platform billing configuration.",
+      "type": "object",
+      "properties": {
+        "saasUpiId": { "type": "string", "minLength": 5, "maxLength": 100 },
+        "saasPayeeName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "supportEmail": { "type": "string", "maxLength": 160 },
+        "supportPhone": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["ACTIVE"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["saasUpiId", "saasPayeeName", "status", "createdAt", "updatedAt", "createdBy"]
     }
   },
   "firestore": {
@@ -808,6 +829,10 @@
     "/subscriptionInvoices/{invoiceId}": {
       "schema": { "$ref": "#/entities/SubscriptionInvoice" },
       "description": "SaaS subscription billing invoices."
+    },
+    "/platformBilling/{billingId}": {
+      "schema": { "$ref": "#/entities/PlatformBilling" },
+      "description": "SaaS Super Admin UPI QR payment configuration."
     }
   }
 }
