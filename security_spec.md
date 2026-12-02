@@ -1,20 +1,20 @@
-# Security Specification & Payload-First TDD — Meera Veg
+# Security Specification & Payload-First TDD — My Hotel SaaS
 
 ## 1. Data Invariants
 1. **Verified Identity**: All Firestore writes require `request.auth != null && request.auth.token.email_verified == true`.
-2. **Role Authority**: Staff roles (`OWNER`, `MANAGER`, `KITCHEN`, `CASHIER`, `BSS_SUPER_ADMIN`) are determined exclusively via `roles/{uid}` (or bootstrapped super admin `businesssoftsolutions@gmail.com`)—never from client-modifiable fields in `/users/{uid}`.
-3. **PII Isolation**: Customer mobile/email in `/customers/{customerId}` and `/users/{userId}` can only be read by the owning UID or authorized front-office staff (`OWNER`, `MANAGER`, `CASHIER`), never by `KITCHEN`, other customers, or `BSS_SUPER_ADMIN` without `supportAccessGranted == true`.
-4. **QR Session & Table Isolation**: Customers can only read/create orders, sessions, bills, and loyalty records tagged with their own `customerUid == request.auth.uid` (and active table session matching the table's `qrToken`).
-5. **Financial & Settlement Integrity**: Customers cannot mark bills `PAID`, verify `DIRECT_UPI`/`CASH`/`RAZORPAY` payments, issue refunds, or award themselves loyalty points. Only `OWNER`, `MANAGER`, or `CASHIER` can verify payments, close tables, or close shifts.
-6. **Kitchen Scope Isolation**: `KITCHEN` staff can only read orders/kitchenTickets/menu and update preparation statuses (`NEW` -> `PREPARING` -> `READY`), with zero access to `bills`, `payments`, `refunds`, `cashierShifts`, `customers`, or `settings`.
-7. **Immutable Audit Trail**: `auditLogs` and `loyaltyTransactions` cannot be updated or deleted once created.
+2. **Tenant-Scoped Role Authority**: Staff roles (`OWNER`, `MANAGER`, `KITCHEN`, `CASHIER`) are scoped per `restaurantId` via `roles/{uid}` and verified via `isOwnerOf(restaurantId)` / `isStaffOf(restaurantId)` — never from client-modifiable fields in `/users/{uid}`.
+3. **Cross-Tenant Isolation**: Staff of Hotel A cannot read, list, create, or modify tables, menus, orders, bills, payments, customers, loyalty accounts, or settings belonging to Hotel B.
+4. **PII Isolation**: Customer mobile/email in `/customers/{customerId}` and `/users/{userId}` can only be read by the owning UID or authorized front-office staff of that `restaurantId`, never by `KITCHEN`, other customers, or `BSS_SUPER_ADMIN` without `supportAccessGranted == true`.
+5. **QR Session & Table Isolation**: Customers can only read/create orders, sessions, bills, and loyalty records tagged with their own `customerUid == request.auth.uid` and active table session matching the table's `qrToken` & `restaurantId`.
+6. **SaaS Subscription Integrity**: Only `BSS_SUPER_ADMIN` can modify subscription plans (`/subscriptionPlans`), activate/extend/suspend paid `/subscriptions`, or create `/subscriptionInvoices`. Hotel owners can only start an initial `TRIAL` subscription when creating their own restaurant (`ownerUid == request.auth.uid`), and cannot mutate `planId` or `subscriptionStatus` on `/restaurants/{restaurantId}`.
+7. **Immutable Audit & Loyalty Trail**: `auditLogs` and `loyaltyTransactions` cannot be updated or deleted once created.
 8. **Temporal Integrity**: All `createdAt` on create and `updatedAt` on update must equal `request.time`.
 
-## 2. The "Dirty Dozen" Adversarial Payloads
+## 2. The "Dirty Dozen" + Multi-Tenant Adversarial Payloads
 1. **Unverified Email Write**: Authenticated user with `email_verified: false` attempts to create an order. -> Expected: `PERMISSION_DENIED`.
-2. **Self-Assigned Role Escalation**: Customer writes `{ role: "OWNER" }` to `/users/{uid}` or creates `/roles/{uid}` with `role: "OWNER"`. -> Expected: `PERMISSION_DENIED`.
-3. **Cross-Customer PII Scrape**: Customer A queries `/customers` (`list`) or reads `/customers/{customerB_uid}`. -> Expected: `PERMISSION_DENIED`.
-4. **Cross-Table Order Snooping**: Customer A attempts `get` or `list` on `/orders` where `customerUid != request.auth.uid`. -> Expected: `PERMISSION_DENIED`.
+2. **Self-Assigned Role Escalation**: Customer writes `{ role: "OWNER" }` to `/roles/{uid}` for another hotel's `restaurantId`. -> Expected: `PERMISSION_DENIED`.
+3. **Cross-Tenant Staff Snooping**: Manager of Hotel A queries `/orders`, `/bills`, or `/tables` belonging to Hotel B (`restaurantId != userRoleDoc.restaurantId`). -> Expected: `PERMISSION_DENIED`.
+4. **Self-Subscription Activation**: Hotel Owner updates `/subscriptions/{restaurantId}` to `{ status: "ACTIVE", expiresAt: "2030-01-01" }` without Super Admin. -> Expected: `PERMISSION_DENIED`.
 5. **Kitchen Financial Access**: User with `KITCHEN` role attempts to read `/bills` or `/payments` or `/cashierShifts`. -> Expected: `PERMISSION_DENIED`.
 6. **Customer Self-Settlement**: Customer updates `/bills/{billId}` to `{ status: "PAID", outstandingBalance: 0 }`. -> Expected: `PERMISSION_DENIED`.
 7. **Customer Self-Loyalty Credit**: Customer creates `/loyaltyTransactions/{txId}` with `{ type: "EARN", points: 5000 }`. -> Expected: `PERMISSION_DENIED`.

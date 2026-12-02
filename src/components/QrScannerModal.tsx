@@ -3,7 +3,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import jsQR from 'jsqr';
 import { Camera, CheckCircle2, QrCode, Upload, X } from 'lucide-react';
 import { db } from '../firebase';
-import type { DiningTableDoc } from '../types';
+import { type DiningTableDoc, PLATFORM_NAME } from '../types';
 
 interface QrScannerModalProps {
   open: boolean;
@@ -14,27 +14,36 @@ interface QrScannerModalProps {
 export interface ParsedQrData {
   tableId?: string;
   token: string;
+  restaurantId?: string;
+  branchId?: string;
 }
 
 export function parseMeeraQrPayload(raw: string): ParsedQrData | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  // 1. Full URL or query string: ...?mode=qr&table=table-03&token=MV-T03-XXXX
+  // 1. Full URL or query string: ...?mode=qr&table=table-03&token=...&restaurant=...&branch=...
   try {
     const candidate = trimmed.includes('://')
       ? trimmed
       : trimmed.startsWith('?')
-        ? `https://meeraveg.local/${trimmed}`
+        ? `https://myhotel.local/${trimmed}`
         : trimmed.includes('table=') || trimmed.includes('token=')
-          ? `https://meeraveg.local/?${trimmed.replace(/^\?/, '')}`
+          ? `https://myhotel.local/?${trimmed.replace(/^\?/, '')}`
           : '';
     if (candidate) {
       const parsed = new URL(candidate);
       const tId = parsed.searchParams.get('table')?.trim();
       const tok = parsed.searchParams.get('token')?.trim();
+      const restId = parsed.searchParams.get('restaurant')?.trim();
+      const brId = parsed.searchParams.get('branch')?.trim();
       if (tok) {
-        return { tableId: tId || undefined, token: tok };
+        return {
+          tableId: tId || undefined,
+          token: tok,
+          restaurantId: restId || undefined,
+          branchId: brId || undefined,
+        };
       }
     }
   } catch {
@@ -98,7 +107,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     if (verifyingRef.current) return;
     const parsed = parseMeeraQrPayload(rawValue);
     if (!parsed) {
-      setErrorMsg('Unrecognized QR code. Please scan the Meera Veg QR code placed on your dining table.');
+      setErrorMsg(`Unrecognized QR code. Please scan the ${PLATFORM_NAME} QR code placed on your dining table.`);
       return;
     }
     if (!parsed.tableId) {
@@ -112,7 +121,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     try {
       const snap = await getDoc(doc(db, 'tables', parsed.tableId));
       if (!snap.exists()) {
-        setErrorMsg(`Table "${parsed.tableId}" was not found. Please scan a valid Meera Veg table QR code.`);
+        setErrorMsg(`Table "${parsed.tableId}" was not found. Please scan a valid dining table QR code.`);
         return;
       }
       const data = { id: snap.id, ...snap.data() } as DiningTableDoc;
@@ -242,7 +251,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
             <div>
               <h3 className="font-display text-lg font-bold text-zinc-900">Scan Table QR Code</h3>
               <p className="text-xs text-zinc-500">
-                Point your camera at the Meera Veg QR sticker on your dining table
+                Point your camera at the {PLATFORM_NAME} QR sticker on your dining table
               </p>
             </div>
           </div>

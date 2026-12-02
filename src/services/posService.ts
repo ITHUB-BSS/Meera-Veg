@@ -16,19 +16,29 @@ import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
   type AppEnvironment,
   type BillDoc,
+  type BillingCycle,
+  type BranchDoc,
   type DiningTableDoc,
   type KitchenTicketStatus,
   type OrderItemSummary,
   type OrderStatus,
   type PaymentMethod,
   type PaymentStatus,
+  type RestaurantDoc,
   type SettingsDoc,
+  type SubscriptionPlanDoc,
+  type SubscriptionPlanTier,
+  type SubscriptionStatus,
   type TableStatus,
   type UserRole,
-  BRANCH_ID,
+  DEFAULT_BRANCH_ID,
+  DEFAULT_RESTAURANT_ID,
   OFFICIAL_MENU_PDF_URL,
-  RESTAURANT_ID,
+  PLATFORM_NAME,
   SUPER_ADMIN_EMAIL,
+  getTenantCustomerDocId,
+  getTenantPublicBrandingDocId,
+  getTenantSettingsDocId,
 } from '../types';
 import { getInvoicePdfBase64WithQr } from '../utils/exportUtils';
 
@@ -36,6 +46,82 @@ function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${rand}`;
 }
+
+function slugifyId(input: string, fallback = 'hotel'): string {
+  const base = input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  return base || fallback;
+}
+
+function addDaysIso(startDate: Date, days: number): string {
+  const d = new Date(startDate.getTime());
+  d.setDate(d.getDate() + days);
+  return d.toISOString();
+}
+
+export const DEFAULT_SUBSCRIPTION_PLANS: Array<{
+  planId: string;
+  code: SubscriptionPlanTier;
+  name: string;
+  description: string;
+  monthlyPriceInr: number;
+  annualPriceInr: number;
+  maxTables: number;
+  maxStaff: number;
+  features: string[];
+}> = [
+  {
+    planId: 'plan-starter',
+    code: 'STARTER',
+    name: 'Starter Hotel',
+    description: 'Ideal for cafes, boutique hotels, and single-floor restaurants.',
+    monthlyPriceInr: 999,
+    annualPriceInr: 9990,
+    maxTables: 12,
+    maxStaff: 8,
+    features: [
+      'Up to 12 QR Dining Tables',
+      'Live Kitchen Display (KDS)',
+      'Thermal Bill & Payment QR',
+      'Customer Loyalty Points',
+    ],
+  },
+  {
+    planId: 'plan-growth',
+    code: 'GROWTH',
+    name: 'Growth Pro',
+    description: 'Built for busy family restaurants, resorts, and multi-shift teams.',
+    monthlyPriceInr: 2499,
+    annualPriceInr: 24990,
+    maxTables: 30,
+    maxStaff: 25,
+    features: [
+      'Up to 30 QR Dining Tables',
+      'WhatsApp PDF Invoice Delivery',
+      'Razorpay & Direct UPI QR',
+      'AI Menu PDF Import & Analytics',
+    ],
+  },
+  {
+    planId: 'plan-enterprise',
+    code: 'ENTERPRISE',
+    name: 'Enterprise Hospitality',
+    description: 'Full-scale hotel & banquet operations with priority onboarding.',
+    monthlyPriceInr: 4999,
+    annualPriceInr: 49990,
+    maxTables: 100,
+    maxStaff: 100,
+    features: [
+      'Up to 100 Tables / Rooms',
+      'Unlimited Menu & Promo Campaigns',
+      'Full Audit & Shift Reconciliation',
+      'Dedicated BSS Priority Support',
+    ],
+  },
+];
 
 export async function authedFetch(url: string, options: RequestInit = {}): Promise<Response> {
   const currentUser = auth.currentUser;
@@ -51,6 +137,8 @@ export async function authedFetch(url: string, options: RequestInit = {}): Promi
 }
 
 export async function logAuditEvent(params: {
+  restaurantId?: string;
+  branchId?: string;
   environment: AppEnvironment;
   actorUid: string;
   actorEmail?: string;
@@ -64,8 +152,8 @@ export async function logAuditEvent(params: {
   const path = `auditLogs/${logId}`;
   try {
     await setDoc(doc(db, 'auditLogs', logId), {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
+      restaurantId: params.restaurantId || DEFAULT_RESTAURANT_ID,
+      branchId: params.branchId || DEFAULT_BRANCH_ID,
       environment: params.environment,
       actorUid: params.actorUid,
       actorEmail: params.actorEmail || '',
@@ -84,147 +172,250 @@ export async function logAuditEvent(params: {
   }
 }
 
-export async function bootstrapMeeraVegIfNeeded(user: User): Promise<void> {
-  const restaurantRef = doc(db, 'restaurants', RESTAURANT_ID);
+export async function ensureDefaultSubscriptionPlans(actor: User): Promise<void> {
+  if (actor.email?.toLowerCase() !== SUPER_ADMIN_EMAIL.toLowerCase()) {
+    return;
+  }
   try {
-    const snap = await getDoc(restaurantRef);
-    if (snap.exists()) {
-      return;
-    }
-
-    await setDoc(restaurantRef, {
-      restaurantId: RESTAURANT_ID,
-      name: 'Meera Veg',
-      tagline: 'Authentic Indian Vegetarian Dining — Gadital, Hadapsar, Pune',
-      website: 'https://meeraveg.in/',
-      officialMenuPdfUrl: OFFICIAL_MENU_PDF_URL,
-      currency: 'INR',
-      timezone: 'Asia/Kolkata',
-      environment: 'TEST',
-      gstin: '',
-      ownerUid: user.uid,
-      supportAccessGranted: false,
-      status: 'ACTIVE',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      createdBy: user.uid,
-    });
+    const existingSnap = await getDocs(collection(db, 'subscriptionPlans'));
+    const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+    const missing = DEFAULT_SUBSCRIPTION_PLANS.filter((p) => !existingIds.has(p.planId));
+    if (missing.length === 0) return;
 
     const batch = writeBatch(db);
+    for (const plan of missing) {
+      batch.set(doc(db, 'subscriptionPlans', plan.planId), {
+        planId: plan.planId,
+        code: plan.code,
+        name: plan.name,
+        description: plan.description,
+        monthlyPriceInr: plan.monthlyPriceInr,
+        annualPriceInr: plan.annualPriceInr,
+        maxTables: plan.maxTables,
+        maxStaff: plan.maxStaff,
+        features: plan.features,
+        isActive: true,
+        status: 'ACTIVE',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        createdBy: actor.uid,
+      });
+    }
+    await batch.commit();
+  } catch {
+    // Non-super-admin or already seeded
+  }
+}
 
-    batch.set(doc(db, 'branches', BRANCH_ID), {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
-      name: 'Meera Veg — Hadapsar Branch',
-      address: 'Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune, Maharashtra 411028',
-      phone: '+91 8481813000',
-      lunchHours: '7:30 AM - 3:00 PM',
-      dinnerHours: '5:30 PM - 11:00 PM',
-      status: 'ACTIVE',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      createdBy: user.uid,
-    });
+export async function bootstrapMeeraVegIfNeeded(user: User): Promise<void> {
+  const isSuper = user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+  if (isSuper) {
+    await ensureDefaultSubscriptionPlans(user);
+  }
 
-    batch.set(doc(db, 'settings', 'default'), {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
-      gstEnabled: true,
-      defaultGstRate: 5,
-      serviceChargeRate: 0,
-      merchantUpiId: '',
-      merchantDisplayName: 'Meera Veg Hadapsar',
-      merchantBankRef: '',
-      staticUpiQrUrl: '',
-      loyaltyEarnPer100: 5,
-      loyaltyPointValueInr: 0.5,
-      loyaltyMinRedeemPoints: 20,
-      loyaltyMaxRedeemPercent: 25,
-      loyaltyExpiryDays: 365,
-      soundNotificationsEnabled: true,
-      whatsappTemplateName: 'meera_veg_invoice_receipt',
-      invoicePrefix: 'MV-INV',
-      printerPaperSize: '80mm',
-      status: 'ACTIVE',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      createdBy: user.uid,
-    });
-
-    batch.set(doc(db, 'publicBranding', 'default'), {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
-      restaurantName: 'Meera Veg',
-      branchLabel: 'Hadapsar, Pune',
-      tagline: 'Authentic Indian Vegetarian Dining — Gadital, Hadapsar, Pune',
-      address: 'Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune, Maharashtra 411028',
-      phone: '+91 8481813000',
-      lunchHours: '7:30 AM - 3:00 PM',
-      dinnerHours: '5:30 PM - 11:00 PM',
-      heroImageUrl: '/src/assets/images/meera_hero_dining_1795957103348.jpg',
-      logoUrl: '',
-      website: 'https://meeraveg.in/',
-      status: 'ACTIVE',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      createdBy: user.uid,
-    });
-
-    // Assign OWNER role to the bootstrapping owner (Super Admin can still manage via email check)
-    batch.set(doc(db, 'roles', user.uid), {
-      uid: user.uid,
-      email: (user.email || SUPER_ADMIN_EMAIL).toLowerCase(),
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
-      role: 'OWNER',
-      isActive: true,
-      status: 'ACTIVE',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      createdBy: user.uid,
-    });
-
-    // Create Tables 01 - 08 with unique QR tokens
-    for (let i = 1; i <= 8; i++) {
-      const padded = String(i).padStart(2, '0');
-      const tableId = `table-${padded}`;
-      const qrToken = `MV${padded}${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
-      batch.set(doc(db, 'tables', tableId), {
-        restaurantId: RESTAURANT_ID,
-        branchId: BRANCH_ID,
-        tableNumber: padded,
-        label: `Table ${padded}`,
-        capacity: i <= 4 ? 4 : 6,
-        qrToken,
-        status: 'AVAILABLE',
-        isEnabled: true,
-        itemCount: 0,
-        runningBill: 0,
-        serviceRequest: 'NONE',
+  const restaurantRef = doc(db, 'restaurants', DEFAULT_RESTAURANT_ID);
+  try {
+    const snap = await getDoc(restaurantRef);
+    if (!snap.exists()) {
+      await setDoc(restaurantRef, {
+        restaurantId: DEFAULT_RESTAURANT_ID,
+        name: 'Meera Veg',
+        hotelType: 'Pure Veg Restaurant',
+        tagline: 'Authentic Indian Vegetarian Dining — Gadital, Hadapsar, Pune',
+        website: 'https://meeraveg.in/',
+        officialMenuPdfUrl: OFFICIAL_MENU_PDF_URL,
+        heroImageUrl: '/src/assets/images/meera_hero_dining_1795957103348.jpg',
+        logoUrl: '',
+        currency: 'INR',
+        timezone: 'Asia/Kolkata',
+        environment: 'TEST',
+        gstin: '',
+        ownerUid: user.uid,
+        ownerEmail: (user.email || SUPER_ADMIN_EMAIL).toLowerCase(),
+        planId: 'plan-enterprise',
+        subscriptionStatus: 'ACTIVE',
+        supportAccessGranted: false,
+        status: 'ACTIVE',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         createdBy: user.uid,
       });
+
+      const batch = writeBatch(db);
+
+      batch.set(doc(db, 'branches', DEFAULT_BRANCH_ID), {
+        restaurantId: DEFAULT_RESTAURANT_ID,
+        branchId: DEFAULT_BRANCH_ID,
+        name: 'Meera Veg — Hadapsar Branch',
+        address: 'Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune, Maharashtra 411028',
+        phone: '+91 8481813000',
+        lunchHours: '7:30 AM - 3:00 PM',
+        dinnerHours: '5:30 PM - 11:00 PM',
+        status: 'ACTIVE',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        createdBy: user.uid,
+      });
+
+      batch.set(doc(db, 'settings', 'default'), {
+        restaurantId: DEFAULT_RESTAURANT_ID,
+        branchId: DEFAULT_BRANCH_ID,
+        gstEnabled: true,
+        defaultGstRate: 5,
+        serviceChargeRate: 0,
+        merchantUpiId: '',
+        merchantDisplayName: 'Meera Veg Hadapsar',
+        merchantBankRef: '',
+        staticUpiQrUrl: '',
+        loyaltyEarnPer100: 5,
+        loyaltyPointValueInr: 0.5,
+        loyaltyMinRedeemPoints: 20,
+        loyaltyMaxRedeemPercent: 25,
+        loyaltyExpiryDays: 365,
+        soundNotificationsEnabled: true,
+        whatsappTemplateName: 'meera_veg_invoice_receipt',
+        invoicePrefix: 'MV-INV',
+        printerPaperSize: '80mm',
+        status: 'ACTIVE',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        createdBy: user.uid,
+      });
+
+      batch.set(doc(db, 'publicBranding', 'default'), {
+        restaurantId: DEFAULT_RESTAURANT_ID,
+        branchId: DEFAULT_BRANCH_ID,
+        restaurantName: 'Meera Veg',
+        branchLabel: 'Hadapsar, Pune',
+        tagline: 'Authentic Indian Vegetarian Dining — Gadital, Hadapsar, Pune',
+        address: 'Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune, Maharashtra 411028',
+        phone: '+91 8481813000',
+        lunchHours: '7:30 AM - 3:00 PM',
+        dinnerHours: '5:30 PM - 11:00 PM',
+        heroImageUrl: '/src/assets/images/meera_hero_dining_1795957103348.jpg',
+        logoUrl: '',
+        website: 'https://meeraveg.in/',
+        status: 'ACTIVE',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        createdBy: user.uid,
+      });
+
+      batch.set(doc(db, 'roles', user.uid), {
+        uid: user.uid,
+        email: (user.email || SUPER_ADMIN_EMAIL).toLowerCase(),
+        restaurantId: DEFAULT_RESTAURANT_ID,
+        branchId: DEFAULT_BRANCH_ID,
+        role: isSuper ? 'BSS_SUPER_ADMIN' : 'OWNER',
+        isActive: true,
+        status: 'ACTIVE',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        createdBy: user.uid,
+      });
+
+      const now = new Date();
+      batch.set(doc(db, 'subscriptions', DEFAULT_RESTAURANT_ID), {
+        restaurantId: DEFAULT_RESTAURANT_ID,
+        hotelName: 'Meera Veg',
+        ownerEmail: (user.email || SUPER_ADMIN_EMAIL).toLowerCase(),
+        ownerUid: user.uid,
+        planId: 'plan-enterprise',
+        planName: 'Enterprise Hospitality',
+        code: 'ENTERPRISE',
+        billingCycle: 'ANNUAL',
+        amountInr: 49990,
+        status: 'ACTIVE',
+        startsAt: now.toISOString(),
+        expiresAt: addDaysIso(now, 365),
+        maxTables: 100,
+        maxStaff: 100,
+        autoRenew: true,
+        lastPaymentRef: 'FOUNDING-TENANT',
+        notes: 'Founding tenant on My Hotel SaaS platform',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        createdBy: user.uid,
+      });
+
+      for (let i = 1; i <= 8; i++) {
+        const padded = String(i).padStart(2, '0');
+        const tableId = `table-${padded}`;
+        const qrToken = `MV${padded}${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+        batch.set(doc(db, 'tables', tableId), {
+          restaurantId: DEFAULT_RESTAURANT_ID,
+          branchId: DEFAULT_BRANCH_ID,
+          tableNumber: padded,
+          label: `Table ${padded}`,
+          capacity: i <= 4 ? 4 : 6,
+          qrToken,
+          status: 'AVAILABLE',
+          isEnabled: true,
+          itemCount: 0,
+          runningBill: 0,
+          serviceRequest: 'NONE',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          createdBy: user.uid,
+        });
+      }
+
+      await batch.commit();
+
+      await logAuditEvent({
+        restaurantId: DEFAULT_RESTAURANT_ID,
+        branchId: DEFAULT_BRANCH_ID,
+        environment: 'TEST',
+        actorUid: user.uid,
+        actorEmail: user.email || '',
+        actorRole: isSuper ? 'BSS_SUPER_ADMIN' : 'OWNER',
+        action: 'BOOTSTRAP_RESTAURANT',
+        entityType: 'restaurant',
+        entityId: DEFAULT_RESTAURANT_ID,
+        summary: 'Initialized Meera Veg Hadapsar restaurant, branch, default settings, subscription, and Tables 01-08.',
+      });
+      return;
     }
 
-    await batch.commit();
-
-    await logAuditEvent({
-      environment: 'TEST',
-      actorUid: user.uid,
-      actorEmail: user.email || '',
-      actorRole: 'OWNER',
-      action: 'BOOTSTRAP_RESTAURANT',
-      entityType: 'restaurant',
-      entityId: RESTAURANT_ID,
-      summary: 'Initialized Meera Veg Hadapsar restaurant, branch, default settings, and Tables 01-08.',
-    });
+    // Backfill subscription doc for existing Meera Veg deployment if Super Admin logs in
+    if (isSuper) {
+      const subRef = doc(db, 'subscriptions', DEFAULT_RESTAURANT_ID);
+      const subSnap = await getDoc(subRef);
+      if (!subSnap.exists()) {
+        const now = new Date();
+        const rData = snap.data();
+        await setDoc(subRef, {
+          restaurantId: DEFAULT_RESTAURANT_ID,
+          hotelName: String(rData.name || 'Meera Veg'),
+          ownerEmail: String(rData.ownerEmail || SUPER_ADMIN_EMAIL),
+          ownerUid: String(rData.ownerUid || user.uid),
+          planId: 'plan-enterprise',
+          planName: 'Enterprise Hospitality',
+          code: 'ENTERPRISE',
+          billingCycle: 'ANNUAL',
+          amountInr: 49990,
+          status: 'ACTIVE',
+          startsAt: now.toISOString(),
+          expiresAt: addDaysIso(now, 365),
+          maxTables: 100,
+          maxStaff: 100,
+          autoRenew: true,
+          lastPaymentRef: 'FOUNDING-TENANT',
+          notes: 'Founding tenant on My Hotel SaaS platform',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          createdBy: user.uid,
+        });
+      }
+    }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `restaurants/${RESTAURANT_ID}`);
+    handleFirestoreError(err, OperationType.WRITE, `restaurants/${DEFAULT_RESTAURANT_ID}`);
   }
 }
 
 export async function syncPublicBranding(params: {
+  restaurantId?: string;
+  branchId?: string;
   actorUid: string;
   restaurantName: string;
   branchLabel: string;
@@ -237,25 +428,26 @@ export async function syncPublicBranding(params: {
   logoUrl?: string;
   website?: string;
 }): Promise<void> {
-  const brandingRef = doc(db, 'publicBranding', 'default');
+  const targetRestaurantId = params.restaurantId || DEFAULT_RESTAURANT_ID;
+  const targetBranchId = params.branchId || DEFAULT_BRANCH_ID;
+  const brandingDocId = getTenantPublicBrandingDocId(targetRestaurantId);
+  const brandingRef = doc(db, 'publicBranding', brandingDocId);
   try {
     const snap = await getDoc(brandingRef);
     const payload = {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
-      restaurantName: params.restaurantName.trim().slice(0, 120) || 'Meera Veg',
-      branchLabel: params.branchLabel.trim().slice(0, 120) || 'Hadapsar, Pune',
+      restaurantId: targetRestaurantId,
+      branchId: targetBranchId,
+      restaurantName: params.restaurantName.trim().slice(0, 120) || PLATFORM_NAME,
+      branchLabel: params.branchLabel.trim().slice(0, 120) || 'Main Branch',
       tagline: (params.tagline || '').trim().slice(0, 200),
-      address:
-        params.address.trim().slice(0, 300) ||
-        'Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune, Maharashtra 411028',
+      address: params.address.trim().slice(0, 300) || 'India',
       phone: (params.phone || '').trim().slice(0, 20),
-      lunchHours: (params.lunchHours || '7:30 AM - 3:00 PM').trim().slice(0, 60),
+      lunchHours: (params.lunchHours || '8:00 AM - 3:30 PM').trim().slice(0, 60),
       dinnerHours: (params.dinnerHours || '5:30 PM - 11:00 PM').trim().slice(0, 60),
       heroImageUrl:
-        (params.heroImageUrl || '').trim().slice(0, 500) ||
+        (params.heroImageUrl || '').trim().slice(0, 295) ||
         '/src/assets/images/meera_hero_dining_1795957103348.jpg',
-      logoUrl: (params.logoUrl || '').trim().slice(0, 500),
+      logoUrl: (params.logoUrl || '').trim().slice(0, 295),
       website: (params.website || '').trim().slice(0, 200),
       status: 'ACTIVE' as const,
       updatedAt: serverTimestamp(),
@@ -270,21 +462,27 @@ export async function syncPublicBranding(params: {
       });
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'publicBranding/default');
+    handleFirestoreError(err, OperationType.WRITE, `publicBranding/${brandingDocId}`);
   }
 }
 
-export async function ensureUserAndRole(user: User): Promise<UserRole> {
+export async function ensureUserAndRole(
+  user: User,
+  preferredTenant?: { restaurantId?: string; branchId?: string }
+): Promise<{ role: UserRole; restaurantId: string; branchId: string }> {
   const userRef = doc(db, 'users', user.uid);
   const roleRef = doc(db, 'roles', user.uid);
+  const isSuperAdminEmail = user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+  const fallbackRestaurantId = preferredTenant?.restaurantId || DEFAULT_RESTAURANT_ID;
+  const fallbackBranchId = preferredTenant?.branchId || DEFAULT_BRANCH_ID;
 
   try {
     const userSnap = await getDoc(userRef);
     if (!userSnap.exists()) {
       await setDoc(userRef, {
         uid: user.uid,
-        restaurantId: RESTAURANT_ID,
-        branchId: BRANCH_ID,
+        restaurantId: fallbackRestaurantId,
+        branchId: fallbackBranchId,
         displayName: user.displayName || user.email?.split('@')[0] || 'Guest',
         email: user.email || '',
         phone: '',
@@ -297,64 +495,579 @@ export async function ensureUserAndRole(user: User): Promise<UserRole> {
 
     const roleSnap = await getDoc(roleRef);
     if (roleSnap.exists() && roleSnap.data().isActive) {
-      return roleSnap.data().role as UserRole;
+      const rData = roleSnap.data();
+      const resolvedRestaurantId = String(rData.restaurantId || fallbackRestaurantId);
+      const resolvedBranchId = String(rData.branchId || fallbackBranchId);
+      const roleVal = isSuperAdminEmail ? 'BSS_SUPER_ADMIN' : (rData.role as UserRole);
+      if (roleVal !== 'CUSTOMER' || !preferredTenant?.restaurantId) {
+        return {
+          role: roleVal,
+          restaurantId: resolvedRestaurantId,
+          branchId: resolvedBranchId,
+        };
+      }
+      // Customer scanning QR at another hotel switches active workspace to scanned hotel
+      return {
+        role: 'CUSTOMER',
+        restaurantId: fallbackRestaurantId,
+        branchId: fallbackBranchId,
+      };
     }
 
-    // Check if an email invite exists in roles collection
+    // Check if an email invite exists in roles collection across ANY hotel tenant
     if (user.email) {
       const inviteQuery = query(
         collection(db, 'roles'),
-        where('restaurantId', '==', RESTAURANT_ID),
         where('email', '==', user.email.toLowerCase())
       );
       const inviteSnap = await getDocs(inviteQuery);
       const matched = inviteSnap.docs.find((d) => d.data().isActive && d.id !== user.uid);
       if (matched) {
-        const invitedRole = matched.data().role as UserRole;
+        const mData = matched.data();
+        const invitedRole = isSuperAdminEmail ? 'BSS_SUPER_ADMIN' : (mData.role as UserRole);
+        const invitedRestaurantId = String(mData.restaurantId || fallbackRestaurantId);
+        const invitedBranchId = String(mData.branchId || fallbackBranchId);
         try {
-          await setDoc(roleRef, {
-            uid: user.uid,
-            email: user.email.toLowerCase(),
-            restaurantId: RESTAURANT_ID,
-            branchId: BRANCH_ID,
-            role: invitedRole,
-            isActive: true,
-            status: 'ACTIVE',
-            createdAt: serverTimestamp(),
+          if (roleSnap.exists()) {
+            await updateDoc(roleRef, {
+              uid: user.uid,
+              email: user.email.toLowerCase(),
+              restaurantId: invitedRestaurantId,
+              branchId: invitedBranchId,
+              role: invitedRole,
+              isActive: true,
+              status: 'ACTIVE',
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(roleRef, {
+              uid: user.uid,
+              email: user.email.toLowerCase(),
+              restaurantId: invitedRestaurantId,
+              branchId: invitedBranchId,
+              role: invitedRole,
+              isActive: true,
+              status: 'ACTIVE',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+              createdBy: user.uid,
+            });
+          }
+          await updateDoc(userRef, {
+            restaurantId: invitedRestaurantId,
+            branchId: invitedBranchId,
             updatedAt: serverTimestamp(),
-            createdBy: user.uid,
           });
         } catch {
           // If UID-role creation is deferred, still return invited role for UI context
         }
-        return invitedRole;
+        return {
+          role: invitedRole,
+          restaurantId: invitedRestaurantId,
+          branchId: invitedBranchId,
+        };
       }
     }
 
-    if (user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
-      return 'BSS_SUPER_ADMIN';
+    if (isSuperAdminEmail) {
+      return {
+        role: 'BSS_SUPER_ADMIN',
+        restaurantId: fallbackRestaurantId,
+        branchId: fallbackBranchId,
+      };
     }
 
     // Default verified customer role
-    await setDoc(roleRef, {
-      uid: user.uid,
-      email: (user.email || '').toLowerCase(),
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
+    if (!roleSnap.exists()) {
+      await setDoc(roleRef, {
+        uid: user.uid,
+        email: (user.email || '').toLowerCase(),
+        restaurantId: fallbackRestaurantId,
+        branchId: fallbackBranchId,
+        role: 'CUSTOMER',
+        isActive: true,
+        status: 'ACTIVE',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        createdBy: user.uid,
+      });
+    }
+    return {
       role: 'CUSTOMER',
-      isActive: true,
-      status: 'ACTIVE',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      createdBy: user.uid,
-    });
-    return 'CUSTOMER';
+      restaurantId: fallbackRestaurantId,
+      branchId: fallbackBranchId,
+    };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `roles/${user.uid}`);
   }
 }
 
+export async function createHotelTenant(params: {
+  actor: User;
+  hotelName: string;
+  hotelType: string;
+  branchName: string;
+  address: string;
+  phone: string;
+  gstin?: string;
+  tagline?: string;
+  website?: string;
+  ownerEmail?: string;
+  plan: Pick<SubscriptionPlanDoc, 'planId' | 'code' | 'name' | 'monthlyPriceInr' | 'annualPriceInr' | 'maxTables' | 'maxStaff'>;
+  billingCycle: BillingCycle;
+  initialTablesCount: number;
+  initialStatus?: SubscriptionStatus;
+  paymentMethod?: 'RAZORPAY' | 'DIRECT_UPI' | 'CASH' | 'MANUAL';
+  paymentRef?: string;
+  isSuperAdminOnboarding?: boolean;
+}): Promise<{ restaurantId: string; branchId: string; subscriptionId: string }> {
+  const isSuper = params.actor.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+  const baseSlug = slugifyId(params.hotelName, 'hotel');
+  const suffix = Math.random().toString(36).slice(2, 6);
+  const restaurantId = `${baseSlug}-${suffix}`;
+  const branchId = `${restaurantId}-main`;
+  const settingsDocId = getTenantSettingsDocId(restaurantId);
+  const brandingDocId = getTenantPublicBrandingDocId(restaurantId);
+
+  const normalizedOwnerEmail = (params.ownerEmail || params.actor.email || '').trim().toLowerCase();
+  const isActorOwner = !params.isSuperAdminOnboarding || !params.ownerEmail || normalizedOwnerEmail === (params.actor.email || '').toLowerCase();
+  const ownerUid = isActorOwner ? params.actor.uid : `pending-${suffix}`;
+  const subStatus: SubscriptionStatus =
+    params.isSuperAdminOnboarding && params.initialStatus
+      ? params.initialStatus
+      : 'TRIAL';
+
+  const now = new Date();
+  const durationDays =
+    subStatus === 'TRIAL' ? 14 : params.billingCycle === 'ANNUAL' ? 365 : 30;
+  const expiresAt = addDaysIso(now, durationDays);
+  const amountInr =
+    subStatus === 'TRIAL'
+      ? 0
+      : params.billingCycle === 'ANNUAL'
+        ? params.plan.annualPriceInr
+        : params.plan.monthlyPriceInr;
+
+  const invoicePrefix =
+    params.hotelName
+      .replace(/[^a-zA-Z]/g, '')
+      .slice(0, 3)
+      .toUpperCase() || 'MH';
+
+  const tableCount = Math.max(1, Math.min(Math.min(50, params.plan.maxTables), Math.floor(params.initialTablesCount || 6)));
+
+  try {
+    const batch = writeBatch(db);
+
+    batch.set(doc(db, 'restaurants', restaurantId), {
+      restaurantId,
+      name: params.hotelName.trim().slice(0, 120),
+      hotelType: (params.hotelType || 'Hotel & Restaurant').trim().slice(0, 60),
+      tagline: (params.tagline || `${params.hotelName.trim()} — Powered by ${PLATFORM_NAME}`).trim().slice(0, 200),
+      website: (params.website || '').trim().slice(0, 200),
+      officialMenuPdfUrl: '',
+      heroImageUrl: '/src/assets/images/meera_hero_dining_1795957103348.jpg',
+      logoUrl: '',
+      currency: 'INR',
+      timezone: 'Asia/Kolkata',
+      environment: 'TEST',
+      gstin: (params.gstin || '').trim().slice(0, 20),
+      ownerUid,
+      ownerEmail: normalizedOwnerEmail.slice(0, 160),
+      planId: params.plan.planId,
+      subscriptionStatus: subStatus,
+      supportAccessGranted: true,
+      status: 'ACTIVE',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      createdBy: params.actor.uid,
+    });
+
+    batch.set(doc(db, 'branches', branchId), {
+      restaurantId,
+      branchId,
+      name: (params.branchName || `${params.hotelName.trim()} — Main Branch`).trim().slice(0, 120),
+      address: params.address.trim().slice(0, 300),
+      phone: (params.phone || '').trim().slice(0, 20),
+      lunchHours: '8:00 AM - 3:30 PM',
+      dinnerHours: '5:30 PM - 11:00 PM',
+      status: 'ACTIVE',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      createdBy: params.actor.uid,
+    });
+
+    batch.set(doc(db, 'settings', settingsDocId), {
+      restaurantId,
+      branchId,
+      gstEnabled: true,
+      defaultGstRate: 5,
+      serviceChargeRate: 0,
+      merchantUpiId: '',
+      merchantDisplayName: params.hotelName.trim().slice(0, 120),
+      merchantBankRef: '',
+      staticUpiQrUrl: '',
+      loyaltyEarnPer100: 5,
+      loyaltyPointValueInr: 0.5,
+      loyaltyMinRedeemPoints: 20,
+      loyaltyMaxRedeemPercent: 25,
+      loyaltyExpiryDays: 365,
+      soundNotificationsEnabled: true,
+      whatsappTemplateName: 'hotel_invoice_receipt',
+      invoicePrefix: `${invoicePrefix}-INV`,
+      printerPaperSize: '80mm',
+      status: 'ACTIVE',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      createdBy: params.actor.uid,
+    });
+
+    batch.set(doc(db, 'publicBranding', brandingDocId), {
+      restaurantId,
+      branchId,
+      restaurantName: params.hotelName.trim().slice(0, 120),
+      branchLabel: (params.branchName || 'Main Branch').trim().slice(0, 120),
+      tagline: (params.tagline || `${params.hotelName.trim()} — Smart QR Dining`).trim().slice(0, 200),
+      address: params.address.trim().slice(0, 300),
+      phone: (params.phone || '').trim().slice(0, 20),
+      lunchHours: '8:00 AM - 3:30 PM',
+      dinnerHours: '5:30 PM - 11:00 PM',
+      heroImageUrl: '/src/assets/images/meera_hero_dining_1795957103348.jpg',
+      logoUrl: '',
+      website: (params.website || '').trim().slice(0, 200),
+      status: 'ACTIVE',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      createdBy: params.actor.uid,
+    });
+
+    batch.set(doc(db, 'subscriptions', restaurantId), {
+      restaurantId,
+      hotelName: params.hotelName.trim().slice(0, 120),
+      ownerEmail: normalizedOwnerEmail.slice(0, 160),
+      ownerUid,
+      planId: params.plan.planId,
+      planName: params.plan.name,
+      code: params.plan.code,
+      billingCycle: params.billingCycle,
+      amountInr,
+      status: subStatus,
+      startsAt: now.toISOString(),
+      expiresAt,
+      maxTables: params.plan.maxTables,
+      maxStaff: params.plan.maxStaff,
+      autoRenew: subStatus === 'ACTIVE',
+      lastPaymentRef: (params.paymentRef || (subStatus === 'TRIAL' ? '14-DAY-FREE-TRIAL' : 'ONBOARDING')).slice(0, 120),
+      notes: subStatus === 'TRIAL' ? '14-day trial started on My Hotel SaaS' : 'Activated during onboarding',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      createdBy: params.actor.uid,
+    });
+
+    if (params.isSuperAdminOnboarding && subStatus === 'ACTIVE' && amountInr > 0) {
+      const subInvId = makeId('SUBINV');
+      batch.set(doc(db, 'subscriptionInvoices', subInvId), {
+        invoiceNumber: `MH-SUB-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`,
+        restaurantId,
+        hotelName: params.hotelName.trim().slice(0, 120),
+        planId: params.plan.planId,
+        planName: params.plan.name,
+        billingCycle: params.billingCycle,
+        amountInr,
+        paymentMethod: params.paymentMethod || 'DIRECT_UPI',
+        paymentRef: (params.paymentRef || 'ONBOARDING').slice(0, 120),
+        periodStart: now.toISOString(),
+        periodEnd: expiresAt,
+        status: 'PAID',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        createdBy: params.actor.uid,
+      });
+    }
+
+    for (let i = 1; i <= tableCount; i++) {
+      const padded = String(i).padStart(2, '0');
+      const tableId = `${restaurantId}-table-${padded}`;
+      const qrToken = `MH${padded}${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+      batch.set(doc(db, 'tables', tableId), {
+        restaurantId,
+        branchId,
+        tableNumber: padded,
+        label: `Table ${padded}`,
+        capacity: i <= 4 ? 4 : 6,
+        qrToken,
+        status: 'AVAILABLE',
+        isEnabled: true,
+        itemCount: 0,
+        runningBill: 0,
+        serviceRequest: 'NONE',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        createdBy: params.actor.uid,
+      });
+    }
+
+    if (isActorOwner && !isSuper) {
+      const actorRoleSnap = await getDoc(doc(db, 'roles', params.actor.uid));
+      if (actorRoleSnap.exists()) {
+        batch.update(doc(db, 'roles', params.actor.uid), {
+          uid: params.actor.uid,
+          email: (params.actor.email || '').toLowerCase(),
+          restaurantId,
+          branchId,
+          role: 'OWNER',
+          isActive: true,
+          status: 'ACTIVE',
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(doc(db, 'roles', params.actor.uid), {
+          uid: params.actor.uid,
+          email: (params.actor.email || '').toLowerCase(),
+          restaurantId,
+          branchId,
+          role: 'OWNER',
+          isActive: true,
+          status: 'ACTIVE',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          createdBy: params.actor.uid,
+        });
+      }
+      const actorUserSnap = await getDoc(doc(db, 'users', params.actor.uid));
+      if (actorUserSnap.exists()) {
+        batch.update(doc(db, 'users', params.actor.uid), {
+          restaurantId,
+          branchId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else if (normalizedOwnerEmail && normalizedOwnerEmail !== (params.actor.email || '').toLowerCase()) {
+      const inviteDocId = `invite-${normalizedOwnerEmail.replace(/[^a-z0-9]/g, '-')}`;
+      batch.set(doc(db, 'roles', inviteDocId), {
+        email: normalizedOwnerEmail,
+        restaurantId,
+        branchId,
+        role: 'OWNER',
+        isActive: true,
+        status: 'ACTIVE',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        createdBy: params.actor.uid,
+      });
+    }
+
+    await batch.commit();
+
+    await logAuditEvent({
+      restaurantId,
+      branchId,
+      environment: 'TEST',
+      actorUid: params.actor.uid,
+      actorEmail: params.actor.email || '',
+      actorRole: isSuper ? 'BSS_SUPER_ADMIN' : 'OWNER',
+      action: 'CREATE_HOTEL_TENANT',
+      entityType: 'restaurant',
+      entityId: restaurantId,
+      summary: `Onboarded hotel "${params.hotelName}" on ${params.plan.name} (${subStatus}) with ${tableCount} table(s).`,
+    });
+
+    return { restaurantId, branchId, subscriptionId: restaurantId };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `restaurants/${restaurantId}`);
+  }
+}
+
+export async function updateTenantSubscription(params: {
+  restaurantId: string;
+  status: SubscriptionStatus;
+  plan?: Pick<SubscriptionPlanDoc, 'planId' | 'code' | 'name' | 'monthlyPriceInr' | 'annualPriceInr' | 'maxTables' | 'maxStaff'>;
+  billingCycle?: BillingCycle;
+  expiresAt?: string;
+  notes?: string;
+  actor: User;
+}): Promise<void> {
+  const subRef = doc(db, 'subscriptions', params.restaurantId);
+  const restRef = doc(db, 'restaurants', params.restaurantId);
+  try {
+    const batch = writeBatch(db);
+    const subUpdate: Record<string, unknown> = {
+      status: params.status,
+      updatedAt: serverTimestamp(),
+    };
+    const restUpdate: Record<string, unknown> = {
+      subscriptionStatus: params.status,
+      status: params.status === 'SUSPENDED' || params.status === 'CANCELLED' ? 'INACTIVE' : 'ACTIVE',
+      updatedAt: serverTimestamp(),
+    };
+
+    if (params.plan) {
+      const cycle = params.billingCycle || 'MONTHLY';
+      subUpdate.planId = params.plan.planId;
+      subUpdate.planName = params.plan.name;
+      subUpdate.code = params.plan.code;
+      subUpdate.maxTables = params.plan.maxTables;
+      subUpdate.maxStaff = params.plan.maxStaff;
+      subUpdate.billingCycle = cycle;
+      subUpdate.amountInr = cycle === 'ANNUAL' ? params.plan.annualPriceInr : params.plan.monthlyPriceInr;
+      restUpdate.planId = params.plan.planId;
+    } else if (params.billingCycle) {
+      subUpdate.billingCycle = params.billingCycle;
+    }
+
+    if (params.expiresAt) {
+      subUpdate.expiresAt = params.expiresAt;
+    }
+    if (params.notes !== undefined) {
+      subUpdate.notes = params.notes.slice(0, 300);
+    }
+
+    batch.update(subRef, subUpdate);
+    batch.update(restRef, restUpdate);
+    await batch.commit();
+
+    await logAuditEvent({
+      restaurantId: params.restaurantId,
+      environment: 'LIVE',
+      actorUid: params.actor.uid,
+      actorEmail: params.actor.email || '',
+      actorRole: 'BSS_SUPER_ADMIN',
+      action: 'UPDATE_SUBSCRIPTION',
+      entityType: 'subscription',
+      entityId: params.restaurantId,
+      summary: `Updated subscription for ${params.restaurantId} to ${params.status}${params.plan ? ` (${params.plan.name})` : ''}.`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `subscriptions/${params.restaurantId}`);
+  }
+}
+
+export async function recordSubscriptionPayment(params: {
+  restaurantId: string;
+  hotelName: string;
+  plan: Pick<SubscriptionPlanDoc, 'planId' | 'code' | 'name' | 'monthlyPriceInr' | 'annualPriceInr' | 'maxTables' | 'maxStaff'>;
+  billingCycle: BillingCycle;
+  amountInr: number;
+  paymentMethod: 'RAZORPAY' | 'DIRECT_UPI' | 'CASH' | 'MANUAL';
+  paymentRef: string;
+  actor: User;
+}): Promise<{ invoiceNumber: string; periodEnd: string }> {
+  const now = new Date();
+  const days = params.billingCycle === 'ANNUAL' ? 365 : 30;
+  const periodStart = now.toISOString();
+  const periodEnd = addDaysIso(now, days);
+  const invId = makeId('SUBINV');
+  const invoiceNumber = `MH-SUB-${now.getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'subscriptionInvoices', invId), {
+      invoiceNumber,
+      restaurantId: params.restaurantId,
+      hotelName: params.hotelName.slice(0, 120),
+      planId: params.plan.planId,
+      planName: params.plan.name,
+      billingCycle: params.billingCycle,
+      amountInr: Number(params.amountInr),
+      paymentMethod: params.paymentMethod,
+      paymentRef: params.paymentRef.slice(0, 120),
+      periodStart,
+      periodEnd,
+      status: 'PAID',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      createdBy: params.actor.uid,
+    });
+
+    batch.update(doc(db, 'subscriptions', params.restaurantId), {
+      planId: params.plan.planId,
+      planName: params.plan.name,
+      code: params.plan.code,
+      billingCycle: params.billingCycle,
+      amountInr: Number(params.amountInr),
+      status: 'ACTIVE',
+      startsAt: periodStart,
+      expiresAt: periodEnd,
+      maxTables: params.plan.maxTables,
+      maxStaff: params.plan.maxStaff,
+      lastPaymentRef: params.paymentRef.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.update(doc(db, 'restaurants', params.restaurantId), {
+      planId: params.plan.planId,
+      subscriptionStatus: 'ACTIVE',
+      status: 'ACTIVE',
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    await logAuditEvent({
+      restaurantId: params.restaurantId,
+      environment: 'LIVE',
+      actorUid: params.actor.uid,
+      actorEmail: params.actor.email || '',
+      actorRole: 'BSS_SUPER_ADMIN',
+      action: 'RECORD_SUBSCRIPTION_PAYMENT',
+      entityType: 'subscriptionInvoice',
+      entityId: invId,
+      summary: `Recorded ₹${Number(params.amountInr).toFixed(2)} ${params.billingCycle} renewal for ${params.hotelName} (${invoiceNumber}).`,
+    });
+
+    return { invoiceNumber, periodEnd };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `subscriptionInvoices/${invId}`);
+  }
+}
+
+export async function upsertSubscriptionPlan(params: {
+  planId: string;
+  code: SubscriptionPlanTier;
+  name: string;
+  description: string;
+  monthlyPriceInr: number;
+  annualPriceInr: number;
+  maxTables: number;
+  maxStaff: number;
+  features: string[];
+  isActive: boolean;
+  actor: User;
+}): Promise<void> {
+  const ref = doc(db, 'subscriptionPlans', params.planId);
+  try {
+    const snap = await getDoc(ref);
+    const payload = {
+      planId: params.planId,
+      code: params.code,
+      name: params.name.trim().slice(0, 80),
+      description: params.description.trim().slice(0, 240),
+      monthlyPriceInr: Number(params.monthlyPriceInr),
+      annualPriceInr: Number(params.annualPriceInr),
+      maxTables: Math.max(1, Math.min(500, Math.floor(params.maxTables))),
+      maxStaff: Math.max(1, Math.min(500, Math.floor(params.maxStaff))),
+      features: params.features.slice(0, 10),
+      isActive: params.isActive,
+      status: params.isActive ? 'ACTIVE' : 'INACTIVE',
+      updatedAt: serverTimestamp(),
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        createdBy: params.actor.uid,
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `subscriptionPlans/${params.planId}`);
+  }
+}
+
 export async function upsertCustomerProfile(params: {
+  restaurantId?: string;
+  branchId?: string;
   user: User;
   name: string;
   mobile: string;
@@ -362,15 +1075,18 @@ export async function upsertCustomerProfile(params: {
   whatsappConsent: boolean;
   mobileVerified?: boolean;
 }): Promise<void> {
-  const customerRef = doc(db, 'customers', params.user.uid);
-  const loyaltyRef = doc(db, 'loyaltyAccounts', params.user.uid);
+  const targetRestaurantId = params.restaurantId || DEFAULT_RESTAURANT_ID;
+  const targetBranchId = params.branchId || DEFAULT_BRANCH_ID;
+  const custDocId = getTenantCustomerDocId(targetRestaurantId, params.user.uid);
+  const customerRef = doc(db, 'customers', custDocId);
+  const loyaltyRef = doc(db, 'loyaltyAccounts', custDocId);
   try {
     const custSnap = await getDoc(customerRef);
     if (!custSnap.exists()) {
       await setDoc(customerRef, {
         uid: params.user.uid,
-        restaurantId: RESTAURANT_ID,
-        branchId: BRANCH_ID,
+        restaurantId: targetRestaurantId,
+        branchId: targetBranchId,
         name: params.name.trim(),
         mobile: params.mobile.trim(),
         email: params.email.trim(),
@@ -399,8 +1115,8 @@ export async function upsertCustomerProfile(params: {
     const loyaltySnap = await getDoc(loyaltyRef);
     if (!loyaltySnap.exists()) {
       await setDoc(loyaltyRef, {
-        restaurantId: RESTAURANT_ID,
-        branchId: BRANCH_ID,
+        restaurantId: targetRestaurantId,
+        branchId: targetBranchId,
         customerUid: params.user.uid,
         customerName: params.name.trim(),
         customerMobile: params.mobile.trim(),
@@ -414,11 +1130,13 @@ export async function upsertCustomerProfile(params: {
       });
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `customers/${params.user.uid}`);
+    handleFirestoreError(err, OperationType.WRITE, `customers/${custDocId}`);
   }
 }
 
 export async function placeTableOrder(params: {
+  restaurantId?: string;
+  branchId?: string;
   user: User;
   environment: AppEnvironment;
   table: DiningTableDoc;
@@ -435,8 +1153,11 @@ export async function placeTableOrder(params: {
     throw new Error('Cannot submit an empty order.');
   }
 
+  const targetRestaurantId = params.restaurantId || table.restaurantId || DEFAULT_RESTAURANT_ID;
+  const targetBranchId = params.branchId || table.branchId || DEFAULT_BRANCH_ID;
+
   const orderId = makeId('ORD');
-  const orderNumber = `MV-${Math.floor(100000 + Math.random() * 900000)}`;
+  const orderNumber = `ORD-${Math.floor(100000 + Math.random() * 900000)}`;
   const ticketId = makeId('KDS');
   const notifId = makeId('NTF');
   const subtotal = items.reduce((sum, i) => sum + i.lineTotal, 0);
@@ -451,8 +1172,8 @@ export async function placeTableOrder(params: {
     if (!sessionId) {
       sessionId = makeId('SES');
       batch.set(doc(db, 'tableSessions', sessionId), {
-        restaurantId: RESTAURANT_ID,
-        branchId: BRANCH_ID,
+        restaurantId: targetRestaurantId,
+        branchId: targetBranchId,
         environment,
         tableId: table.id,
         tableNumber: table.tableNumber,
@@ -488,8 +1209,8 @@ export async function placeTableOrder(params: {
 
     batch.set(doc(db, 'orders', orderId), {
       orderNumber,
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
+      restaurantId: targetRestaurantId,
+      branchId: targetBranchId,
       environment,
       tableId: table.id,
       tableNumber: table.tableNumber,
@@ -511,8 +1232,8 @@ export async function placeTableOrder(params: {
     items.forEach((item, idx) => {
       const oiId = `${orderId}-${idx + 1}`;
       batch.set(doc(db, 'orderItems', oiId), {
-        restaurantId: RESTAURANT_ID,
-        branchId: BRANCH_ID,
+        restaurantId: targetRestaurantId,
+        branchId: targetBranchId,
         environment,
         orderId,
         sessionId,
@@ -534,8 +1255,8 @@ export async function placeTableOrder(params: {
     });
 
     batch.set(doc(db, 'kitchenTickets', ticketId), {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
+      restaurantId: targetRestaurantId,
+      branchId: targetBranchId,
       environment,
       orderId,
       orderNumber,
@@ -550,8 +1271,8 @@ export async function placeTableOrder(params: {
     });
 
     batch.set(doc(db, 'notifications', notifId), {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
+      restaurantId: targetRestaurantId,
+      branchId: targetBranchId,
       environment,
       type: 'NEW_ORDER',
       tableId: table.id,
@@ -585,6 +1306,8 @@ export async function placeTableOrder(params: {
 }
 
 export async function updateOrderStatus(params: {
+  restaurantId?: string;
+  branchId?: string;
   orderId: string;
   tableId: string;
   newStatus: OrderStatus;
@@ -596,6 +1319,16 @@ export async function updateOrderStatus(params: {
   const orderRef = doc(db, 'orders', params.orderId);
   const tableRef = doc(db, 'tables', params.tableId);
   try {
+    const orderSnap = await getDoc(orderRef);
+    const targetRestaurantId =
+      params.restaurantId ||
+      (orderSnap.exists() ? String(orderSnap.data().restaurantId || '') : '') ||
+      DEFAULT_RESTAURANT_ID;
+    const targetBranchId =
+      params.branchId ||
+      (orderSnap.exists() ? String(orderSnap.data().branchId || '') : '') ||
+      DEFAULT_BRANCH_ID;
+
     const batch = writeBatch(db);
     const updatePayload: Record<string, unknown> = {
       status: params.newStatus,
@@ -606,7 +1339,6 @@ export async function updateOrderStatus(params: {
     }
     batch.update(orderRef, updatePayload);
 
-    // Map OrderStatus to TableStatus (NEVER auto-release to AVAILABLE!)
     const tableStatusMap: Partial<Record<OrderStatus, TableStatus>> = {
       NEW: 'NEW_ORDER',
       ACCEPTED: 'NEW_ORDER',
@@ -623,10 +1355,9 @@ export async function updateOrderStatus(params: {
       });
     }
 
-    // Sync matching kitchen ticket if exists
     const ticketQuery = query(
       collection(db, 'kitchenTickets'),
-      where('restaurantId', '==', RESTAURANT_ID),
+      where('restaurantId', '==', targetRestaurantId),
       where('orderId', '==', params.orderId)
     );
     const ticketSnap = await getDocs(ticketQuery);
@@ -649,6 +1380,8 @@ export async function updateOrderStatus(params: {
     await batch.commit();
 
     await logAuditEvent({
+      restaurantId: targetRestaurantId,
+      branchId: targetBranchId,
       environment: params.environment,
       actorUid: params.actor.uid,
       actorEmail: params.actor.email || '',
@@ -694,6 +1427,8 @@ export async function updateKitchenTicketStatus(params: {
 }
 
 export async function generateBillForSession(params: {
+  restaurantId?: string;
+  branchId?: string;
   sessionId: string;
   table: DiningTableDoc;
   settings: SettingsDoc;
@@ -703,9 +1438,12 @@ export async function generateBillForSession(params: {
   discountReason?: string;
   loyaltyPointsToRedeem?: number;
 }): Promise<BillDoc> {
+  const targetRestaurantId = params.restaurantId || params.table.restaurantId || DEFAULT_RESTAURANT_ID;
+  const targetBranchId = params.branchId || params.table.branchId || DEFAULT_BRANCH_ID;
+
   const ordersQuery = query(
     collection(db, 'orders'),
-    where('restaurantId', '==', RESTAURANT_ID),
+    where('restaurantId', '==', targetRestaurantId),
     where('sessionId', '==', params.sessionId)
   );
   const orderSnap = await getDocs(ordersQuery);
@@ -754,7 +1492,7 @@ export async function generateBillForSession(params: {
   const existingRefunded = existingBillSnap?.exists() ? Number(existingBillSnap.data().refundedAmount || 0) : 0;
   const invoiceNumber =
     (existingBillSnap?.exists() && (existingBillSnap.data().invoiceNumber as string)) ||
-    `${params.settings.invoicePrefix || 'MV-INV'}-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
+    `${params.settings.invoicePrefix || 'MH-INV'}-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
 
   const outstandingBalance = Math.max(0, Number((totalPayable - existingVerifiedPaid).toFixed(2)));
   const status =
@@ -766,8 +1504,8 @@ export async function generateBillForSession(params: {
 
   const billPayload = {
     invoiceNumber,
-    restaurantId: RESTAURANT_ID,
-    branchId: BRANCH_ID,
+    restaurantId: targetRestaurantId,
+    branchId: targetBranchId,
     environment: params.environment,
     sessionId: params.sessionId,
     tableId: params.table.id,
@@ -858,8 +1596,12 @@ export async function recordAndReconcilePayment(params: {
         throw new Error('Cannot record payment against a cancelled invoice.');
       }
 
-      const loyaltyRef = doc(db, 'loyaltyAccounts', bill.customerUid);
-      const custRef = doc(db, 'customers', bill.customerUid);
+      const targetRestaurantId = bill.restaurantId || DEFAULT_RESTAURANT_ID;
+      const targetBranchId = bill.branchId || DEFAULT_BRANCH_ID;
+      const custDocId = getTenantCustomerDocId(targetRestaurantId, bill.customerUid);
+
+      const loyaltyRef = doc(db, 'loyaltyAccounts', custDocId);
+      const custRef = doc(db, 'customers', custDocId);
       const tableRef = bill.tableId ? doc(db, 'tables', bill.tableId) : null;
       const loyaltySnap = await tx.get(loyaltyRef);
       const custSnap = await tx.get(custRef);
@@ -872,8 +1614,8 @@ export async function recordAndReconcilePayment(params: {
           : 0;
 
       tx.set(paymentRef, {
-        restaurantId: RESTAURANT_ID,
-        branchId: BRANCH_ID,
+        restaurantId: targetRestaurantId,
+        branchId: targetBranchId,
         environment: params.environment,
         billId: params.billId,
         invoiceNumber: bill.invoiceNumber,
@@ -911,7 +1653,6 @@ export async function recordAndReconcilePayment(params: {
       let pointsCredited = 0;
       let loyaltyCreditedFlag = Boolean(bill.loyaltyCredited);
 
-      // Credit loyalty points ONLY ONCE on full settlement, never per split payment!
       if (settled && !loyaltyCreditedFlag) {
         const eligibleValue = Math.max(0, bill.subtotal - bill.discountAmount - bill.loyaltyDiscountAmount);
         pointsCredited = Math.floor((eligibleValue / 100) * Number(params.settings.loyaltyEarnPer100 || 5));
@@ -932,8 +1673,8 @@ export async function recordAndReconcilePayment(params: {
           });
         } else {
           tx.set(loyaltyRef, {
-            restaurantId: RESTAURANT_ID,
-            branchId: BRANCH_ID,
+            restaurantId: targetRestaurantId,
+            branchId: targetBranchId,
             customerUid: bill.customerUid,
             customerName: bill.customerName,
             customerMobile: bill.customerMobile || '',
@@ -960,8 +1701,8 @@ export async function recordAndReconcilePayment(params: {
         if (pointsCredited > 0) {
           const earnTxId = makeId('LTX');
           tx.set(doc(db, 'loyaltyTransactions', earnTxId), {
-            restaurantId: RESTAURANT_ID,
-            branchId: BRANCH_ID,
+            restaurantId: targetRestaurantId,
+            branchId: targetBranchId,
             environment: params.environment,
             customerUid: bill.customerUid,
             billId: params.billId,
@@ -979,8 +1720,8 @@ export async function recordAndReconcilePayment(params: {
         if (redeemedPts > 0) {
           const redTxId = makeId('LTX');
           tx.set(doc(db, 'loyaltyTransactions', redTxId), {
-            restaurantId: RESTAURANT_ID,
-            branchId: BRANCH_ID,
+            restaurantId: targetRestaurantId,
+            branchId: targetBranchId,
             environment: params.environment,
             customerUid: bill.customerUid,
             billId: params.billId,
@@ -1020,10 +1761,18 @@ export async function recordAndReconcilePayment(params: {
         });
       }
 
-      return { paymentId, settled, pointsCredited };
+      return {
+        paymentId,
+        settled,
+        pointsCredited,
+        targetRestaurantId,
+        targetBranchId,
+      };
     });
 
     await logAuditEvent({
+      restaurantId: result.targetRestaurantId,
+      branchId: result.targetBranchId,
       environment: params.environment,
       actorUid: params.actor.uid,
       actorEmail: params.actor.email || '',
@@ -1034,7 +1783,7 @@ export async function recordAndReconcilePayment(params: {
       summary: `Recorded ${params.method} payment of ₹${params.amount.toFixed(2)} (${params.status}) for bill ${params.billId}.`,
     });
 
-    return result;
+    return { paymentId: result.paymentId, settled: result.settled, pointsCredited: result.pointsCredited };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `payments/${paymentId}`);
   }
@@ -1064,7 +1813,11 @@ export async function verifyAwaitingUpiPayment(params: {
       }
 
       const bill = billSnap.data() as BillDoc;
-      const loyaltyRef = doc(db, 'loyaltyAccounts', bill.customerUid);
+      const targetRestaurantId = bill.restaurantId || DEFAULT_RESTAURANT_ID;
+      const targetBranchId = bill.branchId || DEFAULT_BRANCH_ID;
+      const custDocId = getTenantCustomerDocId(targetRestaurantId, bill.customerUid);
+
+      const loyaltyRef = doc(db, 'loyaltyAccounts', custDocId);
       const tableRef = bill.tableId ? doc(db, 'tables', bill.tableId) : null;
       const loyaltySnap = await tx.get(loyaltyRef);
       const tableSnap = tableRef ? await tx.get(tableRef) : null;
@@ -1097,8 +1850,8 @@ export async function verifyAwaitingUpiPayment(params: {
         }
         if (pointsCredited > 0) {
           tx.set(doc(db, 'loyaltyTransactions', makeId('LTX')), {
-            restaurantId: RESTAURANT_ID,
-            branchId: BRANCH_ID,
+            restaurantId: targetRestaurantId,
+            branchId: targetBranchId,
             environment: params.environment,
             customerUid: bill.customerUid,
             billId: params.billId,
@@ -1137,10 +1890,12 @@ export async function verifyAwaitingUpiPayment(params: {
         });
       }
 
-      return { settled, pointsCredited };
+      return { settled, pointsCredited, targetRestaurantId, targetBranchId };
     });
 
     await logAuditEvent({
+      restaurantId: res.targetRestaurantId,
+      branchId: res.targetBranchId,
       environment: params.environment,
       actorUid: params.actor.uid,
       actorEmail: params.actor.email || '',
@@ -1151,13 +1906,15 @@ export async function verifyAwaitingUpiPayment(params: {
       summary: `Confirmed bank credit for Direct UPI payment ₹${params.amount.toFixed(2)} on bill ${params.billId}.`,
     });
 
-    return res;
+    return { settled: res.settled, pointsCredited: res.pointsCredited };
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `payments/${params.paymentId}`);
   }
 }
 
 export async function resolveTableServiceRequest(params: {
+  restaurantId?: string;
+  branchId?: string;
   tableId: string;
   tableLabel?: string;
   requestType?: string;
@@ -1170,8 +1927,11 @@ export async function resolveTableServiceRequest(params: {
     const batch = writeBatch(db);
     const tableRef = doc(db, 'tables', params.tableId);
     const tableSnap = await getDoc(tableRef);
-    if (tableSnap.exists()) {
-      const tData = tableSnap.data();
+    const tData = tableSnap.exists() ? tableSnap.data() : null;
+    const targetRestaurantId = params.restaurantId || String(tData?.restaurantId || DEFAULT_RESTAURANT_ID);
+    const targetBranchId = params.branchId || String(tData?.branchId || DEFAULT_BRANCH_ID);
+
+    if (tData) {
       const shouldResetEmptyPending = !tData.activeSessionId && tData.status === 'PAYMENT_PENDING';
       batch.update(tableRef, {
         serviceRequest: 'NONE',
@@ -1190,7 +1950,7 @@ export async function resolveTableServiceRequest(params: {
       const notifSnap = await getDocs(
         query(
           collection(db, 'notifications'),
-          where('restaurantId', '==', RESTAURANT_ID),
+          where('restaurantId', '==', targetRestaurantId),
           where('tableId', '==', params.tableId)
         )
       );
@@ -1213,6 +1973,8 @@ export async function resolveTableServiceRequest(params: {
     await batch.commit();
 
     await logAuditEvent({
+      restaurantId: targetRestaurantId,
+      branchId: targetBranchId,
       environment: params.environment,
       actorUid: params.actor.uid,
       actorEmail: params.actor.email || '',
@@ -1234,6 +1996,8 @@ export async function resetStaleTableToAvailable(params: {
   environment: AppEnvironment;
   revertToServedOnly?: boolean;
 }): Promise<void> {
+  const targetRestaurantId = params.table.restaurantId || DEFAULT_RESTAURANT_ID;
+  const targetBranchId = params.table.branchId || DEFAULT_BRANCH_ID;
   try {
     const batch = writeBatch(db);
     const tableRef = doc(db, 'tables', params.table.id);
@@ -1272,7 +2036,7 @@ export async function resetStaleTableToAvailable(params: {
     const notifSnap = await getDocs(
       query(
         collection(db, 'notifications'),
-        where('restaurantId', '==', RESTAURANT_ID),
+        where('restaurantId', '==', targetRestaurantId),
         where('tableId', '==', params.table.id)
       )
     );
@@ -1293,6 +2057,8 @@ export async function resetStaleTableToAvailable(params: {
     await batch.commit();
 
     await logAuditEvent({
+      restaurantId: targetRestaurantId,
+      branchId: targetBranchId,
       environment: params.environment,
       actorUid: params.actor.uid,
       actorEmail: params.actor.email || '',
@@ -1323,6 +2089,9 @@ export async function closeTableSessionAfterSettlement(params: {
     throw new Error('Table cannot be released until the full bill is settled (outstanding balance ₹0.00).');
   }
 
+  const targetRestaurantId = params.table.restaurantId || DEFAULT_RESTAURANT_ID;
+  const targetBranchId = params.table.branchId || DEFAULT_BRANCH_ID;
+
   try {
     const batch = writeBatch(db);
     batch.update(doc(db, 'tableSessions', params.table.activeSessionId), {
@@ -1344,6 +2113,8 @@ export async function closeTableSessionAfterSettlement(params: {
     await batch.commit();
 
     await logAuditEvent({
+      restaurantId: targetRestaurantId,
+      branchId: targetBranchId,
       environment: params.environment,
       actorUid: params.actor.uid,
       actorEmail: params.actor.email || '',
@@ -1371,6 +2142,9 @@ export async function transferTableSession(params: {
   if (params.targetTable.status !== 'AVAILABLE' || params.targetTable.activeSessionId) {
     throw new Error('Target table must be Available.');
   }
+
+  const targetRestaurantId = params.sourceTable.restaurantId || DEFAULT_RESTAURANT_ID;
+  const targetBranchId = params.sourceTable.branchId || DEFAULT_BRANCH_ID;
 
   try {
     const batch = writeBatch(db);
@@ -1404,6 +2178,8 @@ export async function transferTableSession(params: {
     await batch.commit();
 
     await logAuditEvent({
+      restaurantId: targetRestaurantId,
+      branchId: targetBranchId,
       environment: params.environment,
       actorUid: params.actor.uid,
       actorEmail: params.actor.email || '',
@@ -1432,11 +2208,14 @@ export async function mergeTableSessions(params: {
     throw new Error('Cannot merge a table with itself.');
   }
 
+  const targetRestaurantId = params.sourceTable.restaurantId || DEFAULT_RESTAURANT_ID;
+  const targetBranchId = params.sourceTable.branchId || DEFAULT_BRANCH_ID;
+
   try {
     const ordersSnap = await getDocs(
       query(
         collection(db, 'orders'),
-        where('restaurantId', '==', RESTAURANT_ID),
+        where('restaurantId', '==', targetRestaurantId),
         where('sessionId', '==', params.sourceTable.activeSessionId)
       )
     );
@@ -1479,6 +2258,8 @@ export async function mergeTableSessions(params: {
     await batch.commit();
 
     await logAuditEvent({
+      restaurantId: targetRestaurantId,
+      branchId: targetBranchId,
       environment: params.environment,
       actorUid: params.actor.uid,
       actorEmail: params.actor.email || '',
@@ -1512,6 +2293,10 @@ export async function processAuthorizedRefund(params: {
     throw new Error('Refund amount must be positive and cannot exceed verified paid amount.');
   }
 
+  const targetRestaurantId = params.bill.restaurantId || DEFAULT_RESTAURANT_ID;
+  const targetBranchId = params.bill.branchId || DEFAULT_BRANCH_ID;
+  const custDocId = getTenantCustomerDocId(targetRestaurantId, params.bill.customerUid);
+
   let razorpayRefundId = '';
   if (params.method === 'RAZORPAY' && params.razorpayPaymentId) {
     const resp = await authedFetch('/api/payments/razorpay/refund', {
@@ -1534,7 +2319,7 @@ export async function processAuthorizedRefund(params: {
   try {
     await runTransaction(db, async (tx) => {
       const billRef = doc(db, 'bills', params.bill.id);
-      const loyaltyRef = doc(db, 'loyaltyAccounts', params.bill.customerUid);
+      const loyaltyRef = doc(db, 'loyaltyAccounts', custDocId);
       const billSnap = await tx.get(billRef);
       const loyaltySnap = await tx.get(loyaltyRef);
       if (!billSnap.exists()) throw new Error('Bill not found.');
@@ -1544,8 +2329,8 @@ export async function processAuthorizedRefund(params: {
       const fullyRefunded = nextRefunded >= Number(billSnap.data().verifiedPaidAmount || 0);
 
       tx.set(doc(db, 'refunds', refundId), {
-        restaurantId: RESTAURANT_ID,
-        branchId: BRANCH_ID,
+        restaurantId: targetRestaurantId,
+        branchId: targetBranchId,
         environment: params.environment,
         billId: params.bill.id,
         paymentId: params.paymentId,
@@ -1565,7 +2350,6 @@ export async function processAuthorizedRefund(params: {
         updatedAt: serverTimestamp(),
       });
 
-      // Reverse proportional loyalty points without ever going negative
       if (billSnap.data().loyaltyCredited && loyaltySnap.exists()) {
         const earned = Number(billSnap.data().loyaltyPointsCredited || 0);
         const ratio = Math.min(1, params.amount / Math.max(1, Number(billSnap.data().totalPayable || 1)));
@@ -1578,8 +2362,8 @@ export async function processAuthorizedRefund(params: {
             updatedAt: serverTimestamp(),
           });
           tx.set(doc(db, 'loyaltyTransactions', makeId('LTX')), {
-            restaurantId: RESTAURANT_ID,
-            branchId: BRANCH_ID,
+            restaurantId: targetRestaurantId,
+            branchId: targetBranchId,
             environment: params.environment,
             customerUid: params.bill.customerUid,
             billId: params.bill.id,
@@ -1597,6 +2381,8 @@ export async function processAuthorizedRefund(params: {
     });
 
     await logAuditEvent({
+      restaurantId: targetRestaurantId,
+      branchId: targetBranchId,
       environment: params.environment,
       actorUid: params.actor.uid,
       actorEmail: params.actor.email || '',
@@ -1619,6 +2405,9 @@ export async function sendWhatsAppInvoiceForBill(params: {
   actor: User;
   environment: AppEnvironment;
   isManualResend?: boolean;
+  restaurantName?: string;
+  restaurant?: RestaurantDoc | null;
+  branch?: BranchDoc | null;
 }): Promise<{ status: string; providerMessageId: string }> {
   if (params.messageType === 'PAID_RECEIPT' && params.bill.status !== 'PAID') {
     throw new Error('Cannot send a Paid Receipt for an unpaid invoice.');
@@ -1630,7 +2419,17 @@ export async function sendWhatsAppInvoiceForBill(params: {
     throw new Error('Customer mobile number is missing on this invoice.');
   }
 
-  const pdfBase64 = await getInvoicePdfBase64WithQr(params.bill, null, null, params.settings);
+  const targetRestaurantId = params.bill.restaurantId || DEFAULT_RESTAURANT_ID;
+  const targetBranchId = params.bill.branchId || DEFAULT_BRANCH_ID;
+  const hotelName =
+    params.restaurantName || params.restaurant?.name || params.settings.merchantDisplayName || PLATFORM_NAME;
+
+  const pdfBase64 = await getInvoicePdfBase64WithQr(
+    params.bill,
+    params.restaurant || null,
+    params.branch || null,
+    params.settings
+  );
   const resp = await authedFetch('/api/whatsapp/send-invoice', {
     method: 'POST',
     body: JSON.stringify({
@@ -1644,7 +2443,8 @@ export async function sendWhatsAppInvoiceForBill(params: {
       whatsappConsent: true,
       environment: params.environment,
       pdfBase64,
-      templateName: params.settings.whatsappTemplateName || 'meera_veg_invoice_receipt',
+      templateName: params.settings.whatsappTemplateName || 'hotel_invoice_receipt',
+      restaurantName: hotelName,
     }),
   });
   const data = await resp.json();
@@ -1656,8 +2456,8 @@ export async function sendWhatsAppInvoiceForBill(params: {
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'whatsappMessages', msgId), {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
+      restaurantId: targetRestaurantId,
+      branchId: targetBranchId,
       environment: params.environment,
       billId: params.bill.id,
       invoiceNumber: params.bill.invoiceNumber,

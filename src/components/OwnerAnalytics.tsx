@@ -25,12 +25,14 @@ import {
   formatDateIST,
   formatDateTimeIST,
   formatInr,
-  RESTAURANT_ID,
   toDateObj,
 } from '../types';
 import { exportReportToExcelCsv, exportReportToPdf } from '../utils/exportUtils';
 
 interface OwnerAnalyticsProps {
+  restaurantId: string;
+  restaurantName?: string;
+  branchLabel?: string;
   environment: AppEnvironment;
 }
 
@@ -63,7 +65,12 @@ const REPORT_LABELS: Record<ReportKey, string> = {
 
 const CHART_COLORS = ['#15803d', '#b45309', '#0369a1', '#6d28d9', '#dc2626', '#52525b'];
 
-export const OwnerAnalytics: React.FC<OwnerAnalyticsProps> = ({ environment }) => {
+export const OwnerAnalytics: React.FC<OwnerAnalyticsProps> = ({
+  restaurantId,
+  restaurantName,
+  branchLabel,
+  environment,
+}) => {
   const [bills, setBills] = useState<BillDoc[]>([]);
   const [payments, setPayments] = useState<PaymentDoc[]>([]);
   const [orders, setOrders] = useState<OrderDoc[]>([]);
@@ -75,8 +82,9 @@ export const OwnerAnalytics: React.FC<OwnerAnalyticsProps> = ({ environment }) =
   const [selectedReport, setSelectedReport] = useState<ReportKey>('DAILY_SALES');
 
   useEffect(() => {
+    if (!restaurantId) return;
     const unsubBills = onSnapshot(
-      query(collection(db, 'bills'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'bills'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         setBills(
           snap.docs
@@ -88,7 +96,7 @@ export const OwnerAnalytics: React.FC<OwnerAnalyticsProps> = ({ environment }) =
     );
 
     const unsubPay = onSnapshot(
-      query(collection(db, 'payments'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'payments'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         setPayments(
           snap.docs
@@ -100,7 +108,7 @@ export const OwnerAnalytics: React.FC<OwnerAnalyticsProps> = ({ environment }) =
     );
 
     const unsubOrders = onSnapshot(
-      query(collection(db, 'orders'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'orders'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         setOrders(
           snap.docs
@@ -112,7 +120,7 @@ export const OwnerAnalytics: React.FC<OwnerAnalyticsProps> = ({ environment }) =
     );
 
     const unsubTables = onSnapshot(
-      query(collection(db, 'tables'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'tables'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         setTables(snap.docs.map((d) => ({ id: d.id, ...d.data() } as DiningTableDoc)));
       },
@@ -120,7 +128,7 @@ export const OwnerAnalytics: React.FC<OwnerAnalyticsProps> = ({ environment }) =
     );
 
     const unsubCust = onSnapshot(
-      query(collection(db, 'customers'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'customers'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         setCustomers(snap.docs.map((d) => ({ id: d.id, ...d.data() } as CustomerDoc)));
       },
@@ -128,7 +136,7 @@ export const OwnerAnalytics: React.FC<OwnerAnalyticsProps> = ({ environment }) =
     );
 
     const unsubRefunds = onSnapshot(
-      query(collection(db, 'refunds'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'refunds'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         setRefunds(
           snap.docs
@@ -147,7 +155,7 @@ export const OwnerAnalytics: React.FC<OwnerAnalyticsProps> = ({ environment }) =
       unsubCust();
       unsubRefunds();
     };
-  }, [environment]);
+  }, [restaurantId, environment]);
 
   const todayStr = formatDateIST(new Date());
 
@@ -568,7 +576,13 @@ export const OwnerAnalytics: React.FC<OwnerAnalyticsProps> = ({ environment }) =
             <button
               type="button"
               onClick={() =>
-                exportReportToPdf(REPORT_LABELS[selectedReport], reportTable.headers, reportTable.rows)
+                exportReportToPdf(
+                  REPORT_LABELS[selectedReport],
+                  reportTable.headers,
+                  reportTable.rows,
+                  restaurantName,
+                  branchLabel
+                )
               }
               className="min-h-[38px] px-3.5 py-2 bg-zinc-900 text-white rounded-lg text-xs font-medium hover:bg-zinc-800 inline-flex items-center gap-1.5"
             >

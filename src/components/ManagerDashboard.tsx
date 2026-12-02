@@ -30,7 +30,6 @@ import {
   formatDateIST,
   formatInr,
   formatTimeIST,
-  RESTAURANT_ID,
 } from '../types';
 import {
   closeTableSessionAfterSettlement,
@@ -44,6 +43,9 @@ import {
 import { playNotificationChime } from '../utils/exportUtils';
 
 interface ManagerDashboardProps {
+  restaurantId: string;
+  branchId: string;
+  restaurantName?: string;
   user: User;
   userRole: UserRole;
   environment: AppEnvironment;
@@ -90,6 +92,9 @@ const TABLE_STATUS_STYLE: Record<TableStatus, { label: string; cardClass: string
 };
 
 export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
+  restaurantId,
+  branchId,
+  restaurantName,
   user,
   userRole,
   environment,
@@ -122,7 +127,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
-    const tQ = query(collection(db, 'tables'), where('restaurantId', '==', RESTAURANT_ID));
+    if (!restaurantId) return;
+    knownOrderIds.current.clear();
+    initialOrdersLoaded.current = false;
+
+    const tQ = query(collection(db, 'tables'), where('restaurantId', '==', restaurantId));
     const unsubTables = onSnapshot(
       tQ,
       (snap) => {
@@ -134,7 +143,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       (err) => handleFirestoreError(err, OperationType.LIST, 'tables')
     );
 
-    const oQ = query(collection(db, 'orders'), where('restaurantId', '==', RESTAURANT_ID));
+    const oQ = query(collection(db, 'orders'), where('restaurantId', '==', restaurantId));
     const unsubOrders = onSnapshot(
       oQ,
       (snap) => {
@@ -156,7 +165,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
     );
 
-    const bQ = query(collection(db, 'bills'), where('restaurantId', '==', RESTAURANT_ID));
+    const bQ = query(collection(db, 'bills'), where('restaurantId', '==', restaurantId));
     const unsubBills = onSnapshot(
       bQ,
       (snap) => {
@@ -169,7 +178,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       (err) => handleFirestoreError(err, OperationType.LIST, 'bills')
     );
 
-    const nQ = query(collection(db, 'notifications'), where('restaurantId', '==', RESTAURANT_ID));
+    const nQ = query(collection(db, 'notifications'), where('restaurantId', '==', restaurantId));
     const unsubNotif = onSnapshot(
       nQ,
       (snap) => {
@@ -181,7 +190,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
     );
 
-    const mQ = query(collection(db, 'menuItems'), where('restaurantId', '==', RESTAURANT_ID));
+    const mQ = query(collection(db, 'menuItems'), where('restaurantId', '==', restaurantId));
     const unsubMenu = onSnapshot(
       mQ,
       (snap) => {
@@ -201,7 +210,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       unsubNotif();
       unsubMenu();
     };
-  }, [environment, soundEnabled]);
+  }, [restaurantId, environment, soundEnabled]);
 
   const todayStr = formatDateIST(new Date());
 
@@ -411,6 +420,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     if (!selectedTable || manualCart.length === 0) return;
     try {
       await placeTableOrder({
+        restaurantId,
+        branchId,
         user,
         environment,
         table: selectedTable,
@@ -438,7 +449,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         <div>
           <h1 className="font-display text-2xl font-bold text-zinc-900">Floor &amp; Live Order Operations</h1>
           <p className="text-sm text-zinc-500">
-            Real-time table floor plan, live kitchen status, and session control for Meera Veg Hadapsar
+            Real-time table floor plan, live kitchen status, and session control for {restaurantName || 'this hotel'}
           </p>
         </div>
         <button

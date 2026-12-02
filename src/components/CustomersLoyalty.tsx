@@ -8,22 +8,23 @@ import {
   type LoyaltyTransactionDoc,
   formatDateTimeIST,
   formatInr,
-  RESTAURANT_ID,
 } from '../types';
 
 interface CustomersLoyaltyProps {
+  restaurantId: string;
   environment: AppEnvironment;
 }
 
-export const CustomersLoyalty: React.FC<CustomersLoyaltyProps> = ({ environment }) => {
+export const CustomersLoyalty: React.FC<CustomersLoyaltyProps> = ({ restaurantId, environment }) => {
   const [customers, setCustomers] = useState<CustomerDoc[]>([]);
   const [loyaltyTx, setLoyaltyTx] = useState<LoyaltyTransactionDoc[]>([]);
   const [search, setSearch] = useState('');
   const [repeatOnly, setRepeatOnly] = useState(false);
 
   useEffect(() => {
+    if (!restaurantId) return;
     const unsubCust = onSnapshot(
-      query(collection(db, 'customers'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'customers'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         setCustomers(snap.docs.map((d) => ({ id: d.id, ...d.data() } as CustomerDoc)));
       },
@@ -31,7 +32,7 @@ export const CustomersLoyalty: React.FC<CustomersLoyaltyProps> = ({ environment 
     );
 
     const unsubTx = onSnapshot(
-      query(collection(db, 'loyaltyTransactions'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'loyaltyTransactions'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         setLoyaltyTx(
           snap.docs
@@ -46,7 +47,7 @@ export const CustomersLoyalty: React.FC<CustomersLoyaltyProps> = ({ environment 
       unsubCust();
       unsubTx();
     };
-  }, [environment]);
+  }, [restaurantId, environment]);
 
   const filteredCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();

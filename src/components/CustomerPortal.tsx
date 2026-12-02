@@ -31,6 +31,7 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   type AppEnvironment,
   type BillDoc,
+  type BranchDoc,
   type CustomerDoc,
   type DiningTableDoc,
   type DiscountDoc,
@@ -39,17 +40,27 @@ import {
   type MenuItemDoc,
   type OrderDoc,
   type OrderItemSummary,
+  type PublicBrandingDoc,
+  type RestaurantDoc,
   type SettingsDoc,
   type UserRole,
-  BRANCH_ID,
+  DEFAULT_BRANCH_ID,
+  DEFAULT_RESTAURANT_ID,
   formatDateTimeIST,
   formatInr,
-  RESTAURANT_ID,
+  getTenantCustomerDocId,
+  PLATFORM_NAME,
 } from '../types';
 import { placeTableOrder, upsertCustomerProfile } from '../services/posService';
 import { QrScannerModal } from './QrScannerModal';
 
 interface CustomerPortalProps {
+  restaurantId: string;
+  branchId: string;
+  restaurant?: RestaurantDoc | null;
+  branch?: BranchDoc | null;
+  publicBranding?: PublicBrandingDoc | null;
+  onTenantDetected?: (restaurantId: string, branchId: string) => void;
   user: User;
   userRole: UserRole;
   environment: AppEnvironment;
@@ -91,6 +102,12 @@ function toTimestampMs(val: unknown): number {
 }
 
 export const CustomerPortal: React.FC<CustomerPortalProps> = ({
+  restaurantId,
+  branchId,
+  restaurant,
+  branch,
+  publicBranding,
+  onTenantDetected,
   user,
   userRole,
   environment,
@@ -99,7 +116,21 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   initialQrToken,
 }) => {
   const isStaffPreview = userRole !== 'CUSTOMER';
-  const [tableId, setTableId] = useState(initialTableId || (isStaffPreview ? 'table-01' : ''));
+  const hotelName = restaurant?.name || publicBranding?.restaurantName || PLATFORM_NAME;
+  const branchLabel = branch?.name || publicBranding?.branchLabel || 'Dining Hall';
+  const heroTagline =
+    publicBranding?.tagline ||
+    restaurant?.tagline ||
+    'Browse our live menu, customize your preferences, and send orders directly to your table.';
+  const heroImageSrc =
+    publicBranding?.heroImageUrl ||
+    restaurant?.heroImageUrl ||
+    '/src/assets/images/meera_hero_dining_1795957103348.jpg';
+
+  const [tenantTables, setTenantTables] = useState<DiningTableDoc[]>([]);
+  const [tableId, setTableId] = useState(
+    initialTableId || (isStaffPreview && restaurantId === DEFAULT_RESTAURANT_ID ? 'table-01' : '')
+  );
   const [qrTokenInput, setQrTokenInput] = useState(initialQrToken || '');
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [activeTable, setActiveTable] = useState<DiningTableDoc | null>(null);
@@ -141,6 +172,29 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     }
   }, [initialTableId, initialQrToken]);
 
+  // For staff preview mode, load live tables of the active tenant so they can preview any hotel
+  useEffect(() => {
+    if (!isStaffPreview || !restaurantId) {
+      setTenantTables([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'tables'), where('restaurantId', '==', restaurantId)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() } as DiningTableDoc))
+          .sort((a, b) => a.tableNumber.localeCompare(b.tableNumber));
+        setTenantTables(list);
+        setTableId((prev) => {
+          if (prev && list.some((t) => t.id === prev)) return prev;
+          return list[0]?.id || '';
+        });
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'tables')
+    );
+    return () => unsub();
+  }, [isStaffPreview, restaurantId]);
+
   const qrVerified = isStaffPreview
     ? Boolean(activeTable)
     : Boolean(activeTable && qrTokenInput && activeTable.qrToken === qrTokenInput);
@@ -156,7 +210,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       doc(db, 'tables', tableId),
       (snap) => {
         if (!snap.exists()) {
-          setTableError(`Table "${tableId}" was not found. Please scan a valid Meera Veg table QR code.`);
+          setTableError(`Table "${tableId}" was not found. Please scan a valid dining table QR code.`);
           setActiveTable(null);
           return;
         }
@@ -190,16 +244,29 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     setTableId(table.id);
     setQrTokenInput(table.qrToken);
     setActiveTable(table);
+    const resolvedRestId = table.restaurantId || restaurantId;
+    const resolvedBranchId =
+      table.branchId ||
+      (resolvedRestId === DEFAULT_RESTAURANT_ID ? DEFAULT_BRANCH_ID : `${resolvedRestId}-main`);
     try {
+      sessionStorage.setItem('myhotel_qr_table', table.id);
+      sessionStorage.setItem('myhotel_qr_token', table.qrToken);
+      sessionStorage.setItem('myhotel_qr_restaurant', resolvedRestId);
+      sessionStorage.setItem('myhotel_qr_branch', resolvedBranchId);
       sessionStorage.setItem('meera_qr_table', table.id);
       sessionStorage.setItem('meera_qr_token', table.qrToken);
       const nextUrl = new URL(window.location.href);
       nextUrl.searchParams.set('mode', 'qr');
       nextUrl.searchParams.set('table', table.id);
       nextUrl.searchParams.set('token', table.qrToken);
+      nextUrl.searchParams.set('restaurant', resolvedRestId);
+      nextUrl.searchParams.set('branch', resolvedBranchId);
       window.history.replaceState({}, '', nextUrl.toString());
     } catch {
       // Ignore history/storage errors
+    }
+    if (resolvedRestId && resolvedRestId !== restaurantId) {
+      onTenantDetected?.(resolvedRestId, resolvedBranchId);
     }
     setFeedbackMsg({
       type: 'success',
@@ -207,9 +274,11 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     });
   }
 
-  // Listen to customer's own profile & loyalty account
+  // Listen to customer's own profile & loyalty account (tenant-scoped doc ID)
   useEffect(() => {
-    const custRef = doc(db, 'customers', user.uid);
+    if (!restaurantId) return;
+    const custDocId = getTenantCustomerDocId(restaurantId, user.uid);
+    const custRef = doc(db, 'customers', custDocId);
     const unsubCust = onSnapshot(
       custRef,
       (snap) => {
@@ -223,33 +292,39 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           if (data.mobile && data.mobile.length >= 10) {
             setProfileConfirmed(true);
           }
+        } else {
+          setCustomerProfile(null);
+          setProfileConfirmed(false);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `customers/${user.uid}`)
+      (err) => handleFirestoreError(err, OperationType.GET, `customers/${custDocId}`)
     );
 
-    const loyRef = doc(db, 'loyaltyAccounts', user.uid);
+    const loyRef = doc(db, 'loyaltyAccounts', custDocId);
     const unsubLoy = onSnapshot(
       loyRef,
       (snap) => {
         if (snap.exists()) {
           setLoyaltyAccount({ id: snap.id, ...snap.data() } as LoyaltyAccountDoc);
+        } else {
+          setLoyaltyAccount(null);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `loyaltyAccounts/${user.uid}`)
+      (err) => handleFirestoreError(err, OperationType.GET, `loyaltyAccounts/${custDocId}`)
     );
 
     return () => {
       unsubCust();
       unsubLoy();
     };
-  }, [user.uid, user.email]);
+  }, [restaurantId, user.uid, user.email]);
 
-  // Listen to published menu categories and items
+  // Listen to published menu categories and items for the active hotel
   useEffect(() => {
+    if (!restaurantId) return;
     const catQ = query(
       collection(db, 'menuCategories'),
-      where('restaurantId', '==', RESTAURANT_ID),
+      where('restaurantId', '==', restaurantId),
       where('isPublished', '==', true)
     );
     const unsubCat = onSnapshot(
@@ -266,7 +341,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
     const itemQ = query(
       collection(db, 'menuItems'),
-      where('restaurantId', '==', RESTAURANT_ID),
+      where('restaurantId', '==', restaurantId),
       where('isPublished', '==', true)
     );
     const unsubItems = onSnapshot(
@@ -282,7 +357,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
     const offersQ = query(
       collection(db, 'discounts'),
-      where('restaurantId', '==', RESTAURANT_ID),
+      where('restaurantId', '==', restaurantId),
       where('status', '==', 'ACTIVE')
     );
     const unsubOffers = onSnapshot(
@@ -298,13 +373,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       unsubItems();
       unsubOffers();
     };
-  }, []);
+  }, [restaurantId]);
 
-  // Listen to customer's own orders in current environment
+  // Listen to customer's own orders in current environment & active hotel
   useEffect(() => {
+    if (!restaurantId) return;
     const ordQ = query(
       collection(db, 'orders'),
-      where('restaurantId', '==', RESTAURANT_ID),
+      where('restaurantId', '==', restaurantId),
       where('customerUid', '==', user.uid)
     );
     const unsubOrd = onSnapshot(
@@ -321,7 +397,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
     const billQ = query(
       collection(db, 'bills'),
-      where('restaurantId', '==', RESTAURANT_ID),
+      where('restaurantId', '==', restaurantId),
       where('customerUid', '==', user.uid)
     );
     const unsubBill = onSnapshot(
@@ -350,7 +426,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       unsubOrd();
       unsubBill();
     };
-  }, [user.uid, environment, activeTable?.activeSessionId]);
+  }, [restaurantId, user.uid, environment, activeTable?.activeSessionId]);
 
   const isCurrentTableSessionBill = Boolean(
     sessionBill && activeTable?.activeSessionId && sessionBill.sessionId === activeTable.activeSessionId
@@ -413,6 +489,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     setFeedbackMsg(null);
     try {
       await upsertCustomerProfile({
+        restaurantId,
+        branchId,
         user,
         name: guestName,
         mobile: digits,
@@ -519,7 +597,11 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     setSubmitting(true);
     setFeedbackMsg(null);
     try {
+      const targetRestaurantId = activeTable.restaurantId || restaurantId;
+      const targetBranchId = activeTable.branchId || branchId;
       const res = await placeTableOrder({
+        restaurantId: targetRestaurantId,
+        branchId: targetBranchId,
         user,
         environment,
         table: activeTable,
@@ -541,7 +623,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       }
       setFeedbackMsg({
         type: 'success',
-        text: `Order ${res.orderNumber} sent to Meera Veg kitchen for Table ${activeTable.tableNumber}.`,
+        text: `Order ${res.orderNumber} sent to ${hotelName} kitchen for Table ${activeTable.tableNumber}.`,
       });
     } catch (err) {
       setFeedbackMsg({
@@ -569,6 +651,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       });
       return;
     }
+    const targetRestaurantId = activeTable.restaurantId || restaurantId;
+    const targetBranchId = activeTable.branchId || branchId;
     const notifId = `NTF-${Date.now().toString(36).toUpperCase()}`;
     const labelMap = {
       WAITER: 'Waiter Assistance Requested',
@@ -577,8 +661,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     };
     try {
       await setDoc(doc(db, 'notifications', notifId), {
-        restaurantId: RESTAURANT_ID,
-        branchId: BRANCH_ID,
+        restaurantId: targetRestaurantId,
+        branchId: targetBranchId,
         environment,
         type: reqType === 'WAITER' ? 'WAITER_CALL' : reqType === 'WATER' ? 'WATER_REQUEST' : 'BILL_REQUEST',
         tableId: activeTable.id,
@@ -608,22 +692,20 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-8 items-stretch">
         <div className="lg:col-span-7 relative overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-900 min-h-[220px] flex items-end">
           <img
-            src="/src/assets/images/meera_hero_dining_1795957103348.jpg"
-            alt="Meera Veg Pure Vegetarian Dining Spread"
+            src={heroImageSrc}
+            alt={`${hotelName} Dining`}
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover opacity-80"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent" />
           <div className="relative z-10 p-6 text-white w-full">
             <p className="text-xs font-medium tracking-wide text-amber-300 mb-1">
-              Pure Vegetarian Craft · Gadital, Hadapsar, Pune
+              {restaurant?.hotelType || 'QR Dining & Hospitality'} · {branchLabel}
             </p>
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-balance">
-              Welcome to Meera Veg
+              Welcome to {hotelName}
             </h1>
-            <p className="text-sm text-zinc-200 mt-1.5 max-w-xl">
-              Browse our fresh kitchen menu, customize your spice or Jain preferences, and send orders directly to your table.
-            </p>
+            <p className="text-sm text-zinc-200 mt-1.5 max-w-xl">{heroTagline}</p>
           </div>
         </div>
 
@@ -639,7 +721,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 </h2>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {isStaffPreview && (
+                {isStaffPreview && tenantTables.length > 0 && (
                   <select
                     aria-label="Switch dining table"
                     value={tableId}
@@ -649,9 +731,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                     }}
                     className="px-2.5 py-2 text-xs border border-zinc-200 rounded-lg bg-zinc-50 text-zinc-900"
                   >
-                    {['01', '02', '03', '04', '05', '06', '07', '08'].map((n) => (
-                      <option key={n} value={`table-${n}`}>
-                        Table {n}
+                    {tenantTables.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
                       </option>
                     ))}
                   </select>
@@ -816,7 +898,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 className="mt-0.5 h-4 w-4 rounded border-zinc-300 text-emerald-700 focus:ring-emerald-700"
               />
               <span className="text-xs text-zinc-700 leading-relaxed">
-                I consent to receive my digital GST invoice PDF and occasional Meera Veg dining updates via WhatsApp.
+                I consent to receive my digital GST invoice PDF and {hotelName} dining updates via WhatsApp.
               </span>
             </label>
             <button
@@ -951,12 +1033,12 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                     Digital Menu Pending Publication
                   </h3>
                   <p className="text-sm text-zinc-500 mt-1 max-w-md mx-auto">
-                    The restaurant owner or manager needs to import and approve the official Meera Veg menu PDF in Menu Management before items appear here.
+                    The hotel owner or manager needs to import or publish the {hotelName} menu in Menu Management before items appear here.
                   </p>
                 </div>
               ) : filteredItems.length === 0 ? (
                 <div className="bg-white border border-zinc-200 rounded-2xl p-8 text-center text-sm text-zinc-500">
-                  No matching pure-veg dishes found for "{searchTerm}".
+                  No matching dishes found for "{searchTerm}".
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -979,8 +1061,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                             </div>
                           ) : (
                             <div className="px-5 pt-5 pb-1 flex items-center justify-between text-xs text-zinc-500">
-                              <span>{item.categoryName || 'Meera Special'}</span>
-                              <span>Pure Veg</span>
+                              <span>{item.categoryName || 'Chef Special'}</span>
+                              <span>Freshly Prepared</span>
                             </div>
                           )}
                           <div className="p-5">
@@ -1166,7 +1248,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               <div className="flex items-center gap-3 mb-4">
                 <Award className="w-6 h-6 text-amber-600" />
                 <div>
-                  <h3 className="font-display text-lg font-bold text-zinc-900">Meera Veg Loyalty Points</h3>
+                  <h3 className="font-display text-lg font-bold text-zinc-900">{hotelName} Loyalty Points</h3>
                   <p className="text-xs text-zinc-500">
                     Earn {settings?.loyaltyEarnPer100 ?? 5} pts per ₹100 · 1 pt = {formatInr(settings?.loyaltyPointValueInr ?? 0.5)}
                   </p>
@@ -1193,7 +1275,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 </div>
               </div>
               <p className="text-xs text-zinc-600 mt-4">
-                Points are credited automatically after complete bill settlement and can be redeemed on your next visit at Meera Veg.
+                Points are credited automatically after complete bill settlement and can be redeemed on your next visit at {hotelName}.
               </p>
             </div>
           )}

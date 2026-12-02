@@ -2,19 +2,25 @@
   "entities": {
     "Restaurant": {
       "title": "Restaurant",
-      "description": "Core restaurant configuration and operational mode for Meera Veg.",
+      "description": "Multi-tenant hotel / restaurant configuration and subscription status for My Hotel SaaS.",
       "type": "object",
       "properties": {
         "restaurantId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
         "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "hotelType": { "type": "string", "maxLength": 60 },
         "tagline": { "type": "string", "maxLength": 200 },
         "website": { "type": "string", "maxLength": 200 },
         "officialMenuPdfUrl": { "type": "string", "maxLength": 300 },
+        "heroImageUrl": { "type": "string", "maxLength": 300 },
+        "logoUrl": { "type": "string", "maxLength": 300 },
         "currency": { "type": "string", "enum": ["INR"] },
         "timezone": { "type": "string", "enum": ["Asia/Kolkata"] },
         "environment": { "type": "string", "enum": ["TEST", "LIVE"] },
         "gstin": { "type": "string", "maxLength": 20 },
         "ownerUid": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "planId": { "type": "string", "maxLength": 64 },
+        "subscriptionStatus": { "type": "string", "enum": ["TRIAL", "ACTIVE", "PAST_DUE", "SUSPENDED", "CANCELLED"] },
         "supportAccessGranted": { "type": "boolean" },
         "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -22,6 +28,30 @@
         "createdBy": { "type": "string", "maxLength": 128 }
       },
       "required": ["restaurantId", "name", "currency", "timezone", "environment", "ownerUid", "supportAccessGranted", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "PublicBranding": {
+      "title": "PublicBranding",
+      "description": "Non-PII venue branding and dining hours displayed in the customer portal and receipts.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "restaurantName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "branchLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "lunchHours": { "type": "string", "maxLength": 60 },
+        "dinnerHours": { "type": "string", "maxLength": 60 },
+        "heroImageUrl": { "type": "string", "maxLength": 300 },
+        "logoUrl": { "type": "string", "maxLength": 300 },
+        "website": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "branchId", "restaurantName", "branchLabel", "status", "createdAt", "updatedAt"]
     },
     "Branch": {
       "title": "Branch",
@@ -587,16 +617,93 @@
         "createdBy": { "type": "string", "maxLength": 128 }
       },
       "required": ["restaurantId", "branchId", "gstEnabled", "defaultGstRate", "serviceChargeRate", "loyaltyEarnPer100", "loyaltyPointValueInr", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "SubscriptionPlan": {
+      "title": "SubscriptionPlan",
+      "description": "My Hotel SaaS subscription plan tiers and table/staff limits.",
+      "type": "object",
+      "properties": {
+        "planId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "code": { "type": "string", "enum": ["STARTER", "GROWTH", "ENTERPRISE"] },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "monthlyPriceInr": { "type": "number" },
+        "annualPriceInr": { "type": "number" },
+        "maxTables": { "type": "integer" },
+        "maxStaff": { "type": "integer" },
+        "features": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["planId", "code", "name", "monthlyPriceInr", "annualPriceInr", "maxTables", "maxStaff", "isActive", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "TenantSubscription": {
+      "title": "TenantSubscription",
+      "description": "Active SaaS subscription record for an onboarded hotel tenant.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "hotelName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "planId": { "type": "string", "maxLength": 64 },
+        "planName": { "type": "string", "maxLength": 80 },
+        "code": { "type": "string", "enum": ["STARTER", "GROWTH", "ENTERPRISE"] },
+        "billingCycle": { "type": "string", "enum": ["MONTHLY", "ANNUAL"] },
+        "amountInr": { "type": "number" },
+        "status": { "type": "string", "enum": ["TRIAL", "ACTIVE", "PAST_DUE", "SUSPENDED", "CANCELLED"] },
+        "startsAt": { "type": "string", "maxLength": 64 },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "maxTables": { "type": "integer" },
+        "maxStaff": { "type": "integer" },
+        "autoRenew": { "type": "boolean" },
+        "lastPaymentRef": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["restaurantId", "hotelName", "planId", "planName", "billingCycle", "amountInr", "status", "startsAt", "expiresAt", "maxTables", "maxStaff", "createdAt", "updatedAt", "createdBy"]
+    },
+    "SubscriptionInvoice": {
+      "title": "SubscriptionInvoice",
+      "description": "SaaS subscription payment invoice issued to a hotel tenant by My Hotel.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "restaurantId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "hotelName": { "type": "string", "maxLength": 120 },
+        "planId": { "type": "string", "maxLength": 64 },
+        "planName": { "type": "string", "maxLength": 80 },
+        "billingCycle": { "type": "string", "enum": ["MONTHLY", "ANNUAL"] },
+        "amountInr": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["RAZORPAY", "DIRECT_UPI", "CASH", "MANUAL"] },
+        "paymentRef": { "type": "string", "maxLength": 120 },
+        "periodStart": { "type": "string", "maxLength": 64 },
+        "periodEnd": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["PAID", "PENDING", "FAILED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["invoiceNumber", "restaurantId", "hotelName", "planName", "billingCycle", "amountInr", "paymentMethod", "periodStart", "periodEnd", "status", "createdAt", "updatedAt", "createdBy"]
     }
   },
   "firestore": {
     "/restaurants/{restaurantId}": {
       "schema": { "$ref": "#/entities/Restaurant" },
-      "description": "Restaurant master configuration documents."
+      "description": "Multi-tenant hotel and restaurant master configuration documents."
+    },
+    "/publicBranding/{brandingId}": {
+      "schema": { "$ref": "#/entities/PublicBranding" },
+      "description": "Venue branding and hours documents scoped per hotel tenant."
     },
     "/branches/{branchId}": {
       "schema": { "$ref": "#/entities/Branch" },
-      "description": "Restaurant branch details."
+      "description": "Hotel and restaurant branch details."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
@@ -604,7 +711,7 @@
     },
     "/roles/{roleId}": {
       "schema": { "$ref": "#/entities/RoleAssignment" },
-      "description": "Staff and super admin role assignments."
+      "description": "Staff and super admin role assignments scoped per restaurantId."
     },
     "/tables/{tableId}": {
       "schema": { "$ref": "#/entities/DiningTable" },
@@ -689,6 +796,18 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/Settings" },
       "description": "Non-secret operational configuration for GST, UPI, loyalty, and printer."
+    },
+    "/subscriptionPlans/{planId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPlan" },
+      "description": "My Hotel SaaS subscription pricing plans."
+    },
+    "/subscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/TenantSubscription" },
+      "description": "Per-hotel SaaS subscription status, expiry, and limits."
+    },
+    "/subscriptionInvoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/SubscriptionInvoice" },
+      "description": "SaaS subscription billing invoices."
     }
   }
 }

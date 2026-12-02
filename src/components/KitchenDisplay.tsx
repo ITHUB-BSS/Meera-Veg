@@ -8,11 +8,11 @@ import {
   type KitchenTicketStatus,
   type MenuItemDoc,
   formatTimeIST,
-  RESTAURANT_ID,
 } from '../types';
 import { updateKitchenTicketStatus } from '../services/posService';
 
 interface KitchenDisplayProps {
+  restaurantId: string;
   environment: AppEnvironment;
 }
 
@@ -49,7 +49,7 @@ const STATUS_STYLE: Record<KitchenTicketStatus, { label: string; border: string;
   },
 };
 
-export const KitchenDisplay: React.FC<KitchenDisplayProps> = ({ environment }) => {
+export const KitchenDisplay: React.FC<KitchenDisplayProps> = ({ restaurantId, environment }) => {
   const [tickets, setTickets] = useState<KitchenTicketDoc[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItemDoc[]>([]);
   const [filter, setFilter] = useState<'ACTIVE' | 'NEW' | 'PREPARING' | 'READY' | 'COMPLETED'>('ACTIVE');
@@ -57,9 +57,10 @@ export const KitchenDisplay: React.FC<KitchenDisplayProps> = ({ environment }) =
   const [showSoldOutDrawer, setShowSoldOutDrawer] = useState(false);
 
   useEffect(() => {
+    if (!restaurantId) return;
     const q = query(
       collection(db, 'kitchenTickets'),
-      where('restaurantId', '==', RESTAURANT_ID)
+      where('restaurantId', '==', restaurantId)
     );
     const unsub = onSnapshot(
       q,
@@ -75,7 +76,7 @@ export const KitchenDisplay: React.FC<KitchenDisplayProps> = ({ environment }) =
 
     const menuQ = query(
       collection(db, 'menuItems'),
-      where('restaurantId', '==', RESTAURANT_ID)
+      where('restaurantId', '==', restaurantId)
     );
     const unsubMenu = onSnapshot(
       menuQ,
@@ -89,7 +90,7 @@ export const KitchenDisplay: React.FC<KitchenDisplayProps> = ({ environment }) =
       unsub();
       unsubMenu();
     };
-  }, [environment]);
+  }, [restaurantId, environment]);
 
   const filteredTickets = useMemo(() => {
     if (filter === 'ACTIVE') {

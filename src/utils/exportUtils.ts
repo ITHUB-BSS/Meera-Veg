@@ -31,7 +31,7 @@ export function buildReceiptPaymentQrPayload(
   const outstanding = Number(bill.outstandingBalance || 0);
   const amount = outstanding > 0 ? outstanding : Number(bill.totalPayable || 0);
   const upiId = settings?.merchantUpiId?.trim() || '';
-  const displayName = settings?.merchantDisplayName?.trim() || 'Meera Veg Hadapsar';
+  const displayName = settings?.merchantDisplayName?.trim() || 'My Hotel';
 
   if (upiId) {
     const payload = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(
@@ -47,7 +47,7 @@ export function buildReceiptPaymentQrPayload(
   }
 
   return {
-    payload: `MEERA_VEG|INV:${bill.invoiceNumber}|TABLE:${bill.tableNumber}|AMT:${amount.toFixed(2)}|STATUS:${bill.status}`,
+    payload: `MYHOTEL|INV:${bill.invoiceNumber}|TABLE:${bill.tableNumber}|AMT:${amount.toFixed(2)}|STATUS:${bill.status}`,
     mode: 'INVOICE_QR',
     amount,
     displayName,
@@ -130,10 +130,9 @@ export function buildInvoicePdfDoc(
   const centerX = xOffset + receiptWidth / 2;
   const innerWidth = receiptWidth - margin * 2;
 
-  const venueName = (restaurant?.name || settings?.merchantDisplayName || 'MEERA VEG').toUpperCase();
-  const addressText =
-    branch?.address || 'Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune, Maharashtra 411028';
-  const phoneText = branch?.phone || '+91 8481813000';
+  const venueName = (restaurant?.name || settings?.merchantDisplayName || 'MY HOTEL').toUpperCase();
+  const addressText = branch?.address || 'India';
+  const phoneText = branch?.phone || '';
   const gstinText = restaurant?.gstin ? `GSTIN: ${restaurant.gstin}` : '';
 
   const items = bill.lineItems || [];
@@ -227,8 +226,10 @@ export function buildInvoicePdfDoc(
     doc.text(addrLine, centerX, y, { align: 'center' });
     y += lineH - 1;
   }
-  doc.text(phoneText, centerX, y, { align: 'center' });
-  y += lineH - 1;
+  if (phoneText) {
+    doc.text(phoneText, centerX, y, { align: 'center' });
+    y += lineH - 1;
+  }
   if (gstinText) {
     doc.text(gstinText, centerX, y, { align: 'center' });
     y += lineH - 1;
@@ -464,7 +465,9 @@ export function exportReportToExcelCsv(
 export function exportReportToPdf(
   title: string,
   headers: string[],
-  rows: Array<Array<string | number>>
+  rows: Array<Array<string | number>>,
+  hotelName = 'My Hotel',
+  branchLabel = ''
 ): void {
   const doc = new jsPDF({ orientation: headers.length > 5 ? 'landscape' : 'portrait', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -473,11 +476,15 @@ export function exportReportToPdf(
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
-  doc.text(`Meera Veg — ${title}`, margin, y);
+  doc.text(`${hotelName} — ${title}`, margin, y);
   y += 14;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
-  doc.text(`Generated (IST): ${formatDateTimeIST(new Date())} | Hadapsar, Pune`, margin, y);
+  doc.text(
+    `Generated (IST): ${formatDateTimeIST(new Date())}${branchLabel ? ` | ${branchLabel}` : ''}`,
+    margin,
+    y
+  );
   y += 20;
 
   const colWidth = (pageWidth - margin * 2) / Math.max(1, headers.length);

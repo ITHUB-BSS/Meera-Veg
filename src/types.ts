@@ -1,9 +1,27 @@
-export const RESTAURANT_ID = 'meera-veg-hadapsar';
-export const BRANCH_ID = 'hadapsar-pune';
+export const PLATFORM_NAME = 'My Hotel';
+export const DEFAULT_RESTAURANT_ID = 'meera-veg-hadapsar';
+export const DEFAULT_BRANCH_ID = 'hadapsar-pune';
+export const RESTAURANT_ID = DEFAULT_RESTAURANT_ID;
+export const BRANCH_ID = DEFAULT_BRANCH_ID;
 export const SUPER_ADMIN_EMAIL = 'businesssoftsolutions@gmail.com';
 export const OFFICIAL_MENU_PDF_URL = 'https://meeraveg.in/wp-content/uploads/2026/08/Meera-Non-AC-Menu.pdf';
 
 export type AppEnvironment = 'TEST' | 'LIVE';
+export type SubscriptionPlanTier = 'STARTER' | 'GROWTH' | 'ENTERPRISE';
+export type SubscriptionStatus = 'TRIAL' | 'ACTIVE' | 'PAST_DUE' | 'SUSPENDED' | 'CANCELLED';
+export type BillingCycle = 'MONTHLY' | 'ANNUAL';
+
+export function getTenantCustomerDocId(restaurantId: string, uid: string): string {
+  return restaurantId === DEFAULT_RESTAURANT_ID ? uid : `${restaurantId}__${uid}`;
+}
+
+export function getTenantSettingsDocId(restaurantId: string): string {
+  return restaurantId === DEFAULT_RESTAURANT_ID ? 'default' : restaurantId;
+}
+
+export function getTenantPublicBrandingDocId(restaurantId: string): string {
+  return restaurantId === DEFAULT_RESTAURANT_ID ? 'default' : restaurantId;
+}
 
 export type UserRole =
   | 'OWNER'
@@ -51,6 +69,7 @@ export interface RestaurantDoc {
   id: string;
   restaurantId: string;
   name: string;
+  hotelType?: string;
   tagline?: string;
   website?: string;
   officialMenuPdfUrl?: string;
@@ -61,6 +80,9 @@ export interface RestaurantDoc {
   environment: AppEnvironment;
   gstin?: string;
   ownerUid: string;
+  ownerEmail?: string;
+  planId?: string;
+  subscriptionStatus?: SubscriptionStatus;
   supportAccessGranted: boolean;
   status: 'ACTIVE' | 'INACTIVE';
   createdAt?: unknown;
@@ -523,6 +545,67 @@ export interface SettingsDoc {
   invoicePrefix?: string;
   printerPaperSize?: '80mm' | '58mm' | 'A4';
   status: 'ACTIVE';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  createdBy: string;
+}
+
+export interface SubscriptionPlanDoc {
+  id: string;
+  planId: string;
+  code: SubscriptionPlanTier;
+  name: string;
+  description?: string;
+  monthlyPriceInr: number;
+  annualPriceInr: number;
+  maxTables: number;
+  maxStaff: number;
+  features?: string[];
+  isActive: boolean;
+  status: 'ACTIVE' | 'INACTIVE';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  createdBy: string;
+}
+
+export interface TenantSubscriptionDoc {
+  id: string;
+  restaurantId: string;
+  hotelName: string;
+  ownerEmail?: string;
+  ownerUid?: string;
+  planId: string;
+  planName: string;
+  code?: SubscriptionPlanTier;
+  billingCycle: BillingCycle;
+  amountInr: number;
+  status: SubscriptionStatus;
+  startsAt: string;
+  expiresAt: string;
+  maxTables: number;
+  maxStaff: number;
+  autoRenew?: boolean;
+  lastPaymentRef?: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  createdBy: string;
+}
+
+export interface SubscriptionInvoiceDoc {
+  id: string;
+  invoiceNumber: string;
+  restaurantId: string;
+  hotelName: string;
+  planId?: string;
+  planName: string;
+  billingCycle: BillingCycle;
+  amountInr: number;
+  paymentMethod: 'RAZORPAY' | 'DIRECT_UPI' | 'CASH' | 'MANUAL';
+  paymentRef?: string;
+  periodStart: string;
+  periodEnd: string;
+  status: 'PAID' | 'PENDING' | 'FAILED';
   createdAt?: unknown;
   updatedAt?: unknown;
   createdBy: string;

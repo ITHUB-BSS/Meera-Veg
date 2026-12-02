@@ -39,10 +39,10 @@ import {
   type SettingsDoc,
   type UserRole,
   type WhatsAppMessageDoc,
-  BRANCH_ID,
   formatDateTimeIST,
   formatInr,
-  RESTAURANT_ID,
+  getTenantCustomerDocId,
+  PLATFORM_NAME,
 } from '../types';
 import {
   authedFetch,
@@ -59,6 +59,8 @@ import { downloadInvoicePdf } from '../utils/exportUtils';
 import { PrintableThermalReceipt } from './PrintableThermalReceipt';
 
 interface BillingCashierPosProps {
+  restaurantId: string;
+  branchId: string;
   user: User;
   userRole: UserRole;
   environment: AppEnvironment;
@@ -69,6 +71,8 @@ interface BillingCashierPosProps {
 }
 
 export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
+  restaurantId,
+  branchId,
   user,
   userRole,
   environment,
@@ -123,8 +127,9 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
   }, [initialTableId]);
 
   useEffect(() => {
+    if (!restaurantId) return;
     const unsubTables = onSnapshot(
-      query(collection(db, 'tables'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'tables'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         const list = snap.docs
           .map((d) => ({ id: d.id, ...d.data() } as DiningTableDoc))
@@ -135,7 +140,7 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
     );
 
     const unsubBills = onSnapshot(
-      query(collection(db, 'bills'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'bills'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         const list = snap.docs
           .map((d) => ({ id: d.id, ...d.data() } as BillDoc))
@@ -147,7 +152,7 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
     );
 
     const unsubPay = onSnapshot(
-      query(collection(db, 'payments'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'payments'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         setPayments(
           snap.docs
@@ -159,7 +164,7 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
     );
 
     const unsubShifts = onSnapshot(
-      query(collection(db, 'cashierShifts'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'cashierShifts'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         setShifts(
           snap.docs
@@ -171,7 +176,7 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
     );
 
     const unsubWa = onSnapshot(
-      query(collection(db, 'whatsappMessages'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'whatsappMessages'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         setWhatsappLogs(
           snap.docs
@@ -189,7 +194,7 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
       unsubShifts();
       unsubWa();
     };
-  }, [environment]);
+  }, [restaurantId, environment]);
 
   const activeTable = useMemo(
     () => tables.find((t) => t.id === selectedTableId) || null,
@@ -235,13 +240,14 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
       }
 
       if (!active) return;
-      if (!targetCustomerUid) {
+      if (!targetCustomerUid || !restaurantId) {
         setCustomerLoyalty(null);
         return;
       }
 
+      const loyaltyDocId = getTenantCustomerDocId(restaurantId, targetCustomerUid);
       unsubLoyalty = onSnapshot(
-        doc(db, 'loyaltyAccounts', targetCustomerUid),
+        doc(db, 'loyaltyAccounts', loyaltyDocId),
         (snap) => {
           if (!active) return;
           if (snap.exists()) {
@@ -250,7 +256,7 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
             setCustomerLoyalty(null);
           }
         },
-        (err) => handleFirestoreError(err, OperationType.GET, `loyaltyAccounts/${targetCustomerUid}`)
+        (err) => handleFirestoreError(err, OperationType.GET, `loyaltyAccounts/${loyaltyDocId}`)
       );
     }
 
@@ -260,7 +266,7 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
       active = false;
       if (unsubLoyalty) unsubLoyalty();
     };
-  }, [activeTable?.activeSessionId, selectedBill?.customerUid]);
+  }, [restaurantId, activeTable?.activeSessionId, selectedBill?.customerUid]);
 
   const autoRedeemPoints = useMemo(() => {
     if (selectedBill?.status === 'PAID' && (!activeTable?.activeSessionId || selectedBill.sessionId === activeTable.activeSessionId)) {
@@ -311,13 +317,13 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
 
     if (settings?.merchantUpiId && payable > 0) {
       const upiUri = `upi://pay?pa=${encodeURIComponent(settings.merchantUpiId)}&pn=${encodeURIComponent(
-        settings.merchantDisplayName || 'Meera Veg'
+        settings.merchantDisplayName || restaurant?.name || PLATFORM_NAME
       )}&am=${payable.toFixed(2)}&cu=INR&tn=${encodeURIComponent(selectedBill.invoiceNumber)}`;
       void QRCode.toDataURL(upiUri, { width: 220, margin: 1 }).then(setUpiQrDataUrl).catch(() => setUpiQrDataUrl(''));
     } else {
       setUpiQrDataUrl('');
     }
-  }, [selectedBill, settings?.merchantUpiId, settings?.merchantDisplayName]);
+  }, [selectedBill, settings?.merchantUpiId, settings?.merchantDisplayName, restaurant?.name]);
 
   const shiftSummary = useMemo(() => {
     const verified = payments.filter((p) => p.status === 'VERIFIED');
@@ -336,6 +342,8 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
     setStatusMsg(null);
     try {
       const bill = await generateBillForSession({
+        restaurantId,
+        branchId,
         sessionId: activeTable.activeSessionId,
         table: activeTable,
         settings,
@@ -468,6 +476,7 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
           invoiceNumber: selectedBill.invoiceNumber,
           amountInr: amt,
           environment,
+          restaurantName: restaurant?.name || settings.merchantDisplayName || PLATFORM_NAME,
         }),
       });
       const orderData = await orderResp.json();
@@ -521,6 +530,7 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
             invoiceNumber: selectedBill.invoiceNumber,
             amountInr: amt,
             environment,
+            restaurantName: restaurant?.name || settings.merchantDisplayName || PLATFORM_NAME,
           }),
         });
         const qrData = await qrResp.json();
@@ -555,6 +565,7 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
           invoiceNumber: selectedBill.invoiceNumber,
           amountInr: amt,
           environment,
+          restaurantName: restaurant?.name || settings?.merchantDisplayName || PLATFORM_NAME,
         }),
       });
       const data = await resp.json();
@@ -588,6 +599,9 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
         actor: user,
         environment,
         isManualResend: manualResend,
+        restaurantName: restaurant?.name || settings.merchantDisplayName || PLATFORM_NAME,
+        restaurant,
+        branch,
       });
       setStatusMsg({
         type: 'success',
@@ -627,8 +641,8 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
   async function handleOpenShift() {
     const shiftId = `SHF-${Date.now().toString(36).toUpperCase()}`;
     await setDoc(doc(db, 'cashierShifts', shiftId), {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
+      restaurantId,
+      branchId,
       environment,
       cashierUid: user.uid,
       cashierName: user.displayName || user.email || 'Cashier',
@@ -643,6 +657,8 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
       createdBy: user.uid,
     });
     await logAuditEvent({
+      restaurantId,
+      branchId,
       environment,
       actorUid: user.uid,
       actorEmail: user.email || '',
@@ -671,6 +687,8 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
       updatedAt: serverTimestamp(),
     });
     await logAuditEvent({
+      restaurantId,
+      branchId,
       environment,
       actorUid: user.uid,
       actorEmail: user.email || '',
@@ -935,7 +953,7 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
                 <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-zinc-200">
                   <div>
                     <div className="flex items-center gap-2 text-xs text-zinc-500">
-                      <span>{restaurant?.name || 'Meera Veg'}</span>
+                      <span>{restaurant?.name || PLATFORM_NAME}</span>
                       <span aria-hidden="true">·</span>
                       <span>Table {selectedBill.tableNumber}</span>
                       <span aria-hidden="true">·</span>

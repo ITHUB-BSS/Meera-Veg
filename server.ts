@@ -235,18 +235,21 @@ async function createServer() {
   // ============================================================================
   // OFFICIAL MENU PDF PROXY & STRUCTURED EXTRACTION
   // ============================================================================
-  app.get('/api/menu/official-pdf', rateLimit(20, 60_000), async (_req, res) => {
+  app.get('/api/menu/official-pdf', rateLimit(20, 60_000), async (req, res) => {
     try {
-      const response = await fetch(OFFICIAL_MENU_PDF_URL, {
-        headers: { 'User-Agent': 'MeeraVeg-POS/1.0' },
+      const requestedUrl = typeof req.query.url === 'string' && req.query.url.startsWith('https://')
+        ? req.query.url
+        : OFFICIAL_MENU_PDF_URL;
+      const response = await fetch(requestedUrl, {
+        headers: { 'User-Agent': 'MyHotel-SaaS-POS/1.0' },
       });
       if (!response.ok) {
-        res.status(502).json({ error: 'Unable to fetch official PDF from meeraveg.in.' });
+        res.status(502).json({ error: 'Unable to fetch official menu PDF from URL.' });
         return;
       }
       const buf = Buffer.from(await response.arrayBuffer());
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', 'inline; filename="Meera-Non-AC-Menu.pdf"');
+      res.setHeader('Content-Disposition', 'inline; filename="Hotel-Menu.pdf"');
       res.send(buf);
     } catch {
       res.status(502).json({ error: 'Failed to retrieve official menu PDF.' });
@@ -294,13 +297,18 @@ async function createServer() {
 
   app.post('/api/menu/import-pdf', rateLimit(15, 60_000), verifyAuth, async (req: AuthedRequest, res: Response) => {
     try {
-      const { sourceType, pdfBase64 } = req.body as {
+      const { sourceType, pdfBase64, menuPdfUrl, restaurantName } = req.body as {
         sourceType?: 'OFFICIAL_URL' | 'UPLOADED_PDF';
         pdfBase64?: string;
+        menuPdfUrl?: string;
+        restaurantName?: string;
       };
 
+      const hotelLabel = (restaurantName || 'My Hotel').trim();
+      const targetUrl =
+        menuPdfUrl && menuPdfUrl.startsWith('https://') ? menuPdfUrl : OFFICIAL_MENU_PDF_URL;
       let base64Data = '';
-      let sourceLabel = OFFICIAL_MENU_PDF_URL;
+      let sourceLabel = targetUrl;
 
       if (sourceType === 'UPLOADED_PDF') {
         if (!pdfBase64 || typeof pdfBase64 !== 'string') {
@@ -315,11 +323,11 @@ async function createServer() {
         base64Data = cleaned;
         sourceLabel = 'Uploaded Menu PDF';
       } else {
-        const pdfResp = await fetch(OFFICIAL_MENU_PDF_URL, {
-          headers: { 'User-Agent': 'MeeraVeg-POS/1.0' },
+        const pdfResp = await fetch(targetUrl, {
+          headers: { 'User-Agent': 'MyHotel-SaaS-POS/1.0' },
         });
         if (!pdfResp.ok) {
-          res.status(502).json({ error: 'Could not download official menu PDF from meeraveg.in.' });
+          res.status(502).json({ error: 'Could not download official menu PDF from the configured URL.' });
           return;
         }
         const arrBuf = await pdfResp.arrayBuffer();
@@ -368,14 +376,14 @@ async function createServer() {
                   },
                 },
                 {
-                  text: 'Extract the complete pure vegetarian restaurant menu from this official Meera Veg PDF. Preserve exact category names, dish names, descriptions (if shown), prices in INR, and variants (e.g. Half/Full or Regular/Jain if shown). Do NOT invent any dishes or prices not present in the PDF.',
+                  text: `Extract the complete restaurant/hotel menu from this PDF for ${hotelLabel}. Preserve exact category names, dish names, descriptions (if shown), prices in INR, and variants (e.g. Half/Full or Regular/Jain if shown). Do NOT invent any dishes or prices not present in the PDF.`,
                 },
               ],
             },
             config: {
               thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
               systemInstruction:
-                'You are a strict menu digitizer for Meera Veg, Hadapsar, Pune. Extract ONLY items and prices literally visible in the PDF document. Never hallucinate prices or dish names. If an item has multiple portion sizes/prices (like Half/Full), list the base price as the primary price and add each size in variants.',
+                `You are a strict menu digitizer for ${hotelLabel}. Extract ONLY items and prices literally visible in the PDF document. Never hallucinate prices or dish names. If an item has multiple portion sizes/prices (like Half/Full), list the base price as the primary price and add each size in variants.`,
               responseMimeType: 'application/json',
               responseSchema: {
                 type: Type.OBJECT,
@@ -513,11 +521,12 @@ async function createServer() {
 
   app.post('/api/payments/razorpay/create-order', rateLimit(30, 60_000), verifyAuth, async (req: AuthedRequest, res: Response) => {
     try {
-      const { billId, invoiceNumber, amountInr, environment } = req.body as {
+      const { billId, invoiceNumber, amountInr, environment, restaurantName } = req.body as {
         billId?: string;
         invoiceNumber?: string;
         amountInr?: number;
         environment?: 'TEST' | 'LIVE';
+        restaurantName?: string;
       };
 
       if (!billId || !invoiceNumber || typeof amountInr !== 'number' || amountInr <= 0) {
@@ -528,6 +537,7 @@ async function createServer() {
       const activeEnv = environment === 'LIVE' ? 'LIVE' : 'TEST';
       const razorpay = getRazorpayInstance();
       const keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
+      const hotelLabel = (restaurantName || 'My Hotel').trim().slice(0, 80);
 
       if (!razorpay) {
         if (activeEnv === 'LIVE') {
@@ -556,7 +566,7 @@ async function createServer() {
         receipt: invoiceNumber.slice(0, 40),
         notes: {
           billId,
-          restaurant: 'Meera Veg Hadapsar',
+          restaurant: hotelLabel,
           environment: activeEnv,
         },
       });
@@ -662,11 +672,12 @@ async function createServer() {
 
   app.post('/api/payments/razorpay/create-qr', rateLimit(20, 60_000), verifyAuth, async (req: AuthedRequest, res: Response) => {
     try {
-      const { billId, invoiceNumber, amountInr, environment } = req.body as {
+      const { billId, invoiceNumber, amountInr, environment, restaurantName } = req.body as {
         billId?: string;
         invoiceNumber?: string;
         amountInr?: number;
         environment?: 'TEST' | 'LIVE';
+        restaurantName?: string;
       };
 
       if (!billId || !invoiceNumber || typeof amountInr !== 'number' || amountInr <= 0) {
@@ -674,6 +685,7 @@ async function createServer() {
         return;
       }
 
+      const hotelLabel = (restaurantName || 'My Hotel').trim().slice(0, 80);
       const activeEnv = environment === 'LIVE' ? 'LIVE' : 'TEST';
       const razorpay = getRazorpayInstance();
       if (!razorpay) {
@@ -685,7 +697,7 @@ async function createServer() {
         res.json({
           isSimulatedTest: true,
           qrId: testQrId,
-          upiPayload: `upi://pay?pa=meeraveg@razorpay&pn=Meera%20Veg&am=${amountInr.toFixed(2)}&cu=INR&tr=${encodeURIComponent(invoiceNumber)}`,
+          upiPayload: `upi://pay?pa=myhotel@razorpay&pn=${encodeURIComponent(hotelLabel)}&am=${amountInr.toFixed(2)}&cu=INR&tr=${encodeURIComponent(invoiceNumber)}`,
           imageUrl: null,
         });
         return;
@@ -693,11 +705,11 @@ async function createServer() {
 
       const qr = await razorpay.qrCode.create({
         type: 'upi_qr',
-        name: `Meera Veg ${invoiceNumber}`,
+        name: `${hotelLabel} ${invoiceNumber}`.slice(0, 60),
         usage: 'single_use',
         fixed_amount: true,
         payment_amount: Math.round(amountInr * 100),
-        description: `Meera Veg Invoice ${invoiceNumber}`,
+        description: `${hotelLabel} Invoice ${invoiceNumber}`.slice(0, 120),
         notes: { billId, invoiceNumber, environment: activeEnv },
       });
 
@@ -812,6 +824,7 @@ async function createServer() {
         environment,
         pdfBase64,
         templateName,
+        restaurantName,
       } = req.body as {
         recipientPhone?: string;
         messageType?: 'PAID_RECEIPT' | 'UNPAID_BILL' | 'PAYMENT_REMINDER' | 'PROMOTIONAL';
@@ -824,6 +837,7 @@ async function createServer() {
         environment?: 'TEST' | 'LIVE';
         pdfBase64?: string;
         templateName?: string;
+        restaurantName?: string;
       };
 
       if (!recipientPhone || !messageType) {
@@ -836,18 +850,19 @@ async function createServer() {
         return;
       }
 
+      const hotelLabel = (restaurantName || 'My Hotel').trim();
       const cleanPhone = recipientPhone.replace(/[^0-9]/g, '');
       const e164Phone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
       const activeEnv = environment === 'LIVE' ? 'LIVE' : 'TEST';
 
       const receiptBody =
         messageType === 'PAID_RECEIPT'
-          ? `Thank you for visiting Meera Veg!\n\nYour payment has been received successfully.\n\nInvoice Number: ${invoiceNumber}\nTable Number: ${tableNumber}\nBill Amount: ₹${Number(amountInr || 0).toFixed(2)}\nPayment Method: ${paymentMethod || 'Verified'}\nLoyalty Points Earned: ${loyaltyPointsEarned || 0}\n\nYour digital receipt is attached.\n\nWe look forward to serving you again!`
+          ? `Thank you for visiting ${hotelLabel}!\n\nYour payment has been received successfully.\n\nInvoice Number: ${invoiceNumber}\nTable Number: ${tableNumber}\nBill Amount: ₹${Number(amountInr || 0).toFixed(2)}\nPayment Method: ${paymentMethod || 'Verified'}\nLoyalty Points Earned: ${loyaltyPointsEarned || 0}\n\nYour digital receipt is attached.\n\nWe look forward to serving you again!`
           : messageType === 'UNPAID_BILL'
-            ? `Meera Veg Bill Summary\nInvoice: ${invoiceNumber}\nTable: ${tableNumber}\nPayable Amount: ₹${Number(amountInr || 0).toFixed(2)}\nPlease complete payment at your convenience.`
+            ? `${hotelLabel} Bill Summary\nInvoice: ${invoiceNumber}\nTable: ${tableNumber}\nPayable Amount: ₹${Number(amountInr || 0).toFixed(2)}\nPlease complete payment at your convenience.`
             : messageType === 'PAYMENT_REMINDER'
-              ? `Gentle reminder from Meera Veg: Invoice ${invoiceNumber} for Table ${tableNumber} has a pending balance of ₹${Number(amountInr || 0).toFixed(2)}.`
-              : `Warm greetings from Meera Veg, Hadapsar, Pune! Explore our seasonal pure-veg specials this week.`;
+              ? `Gentle reminder from ${hotelLabel}: Invoice ${invoiceNumber} for Table ${tableNumber} has a pending balance of ₹${Number(amountInr || 0).toFixed(2)}.`
+              : `Warm greetings from ${hotelLabel}! Explore our chef's specials this week.`;
 
       const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
       const accessToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
@@ -879,7 +894,7 @@ async function createServer() {
         formData.append(
           'file',
           new Blob([pdfBytes], { type: 'application/pdf' }),
-          `${invoiceNumber || 'meera-veg-invoice'}.pdf`
+          `${invoiceNumber || 'hotel-invoice'}.pdf`
         );
 
         const mediaResp = await fetch(
@@ -903,7 +918,7 @@ async function createServer() {
             type: 'document',
             document: {
               id: mediaId,
-              filename: `${invoiceNumber || 'Meera-Veg-Invoice'}.pdf`,
+              filename: `${invoiceNumber || 'Hotel-Invoice'}.pdf`,
               caption: receiptBody,
             },
           }
@@ -1002,7 +1017,7 @@ async function createServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Meera Veg server running on http://localhost:${PORT}`);
+    console.log(`My Hotel SaaS server running on http://localhost:${PORT}`);
   });
 }
 

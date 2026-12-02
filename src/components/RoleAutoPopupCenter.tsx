@@ -35,12 +35,14 @@ import {
   formatDateIST,
   formatInr,
   formatTimeIST,
-  RESTAURANT_ID,
+  getTenantCustomerDocId,
+  PLATFORM_NAME,
 } from '../types';
 import { updateKitchenTicketStatus, updateOrderStatus } from '../services/posService';
 import { playNotificationChime } from '../utils/exportUtils';
 
 export interface RoleAutoPopupCenterProps {
+  restaurantId: string;
   user: User;
   userRole: UserRole;
   isOwnerUser: boolean;
@@ -72,6 +74,7 @@ function formatOfferLabel(offer: DiscountDoc): string {
 }
 
 export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
+  restaurantId,
   user,
   userRole,
   isOwnerUser,
@@ -83,6 +86,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
   briefingOpenSignal,
   onNavigateModule,
 }) => {
+  const hotelName = restaurant?.name || PLATFORM_NAME;
   // Determine effective persona for popups
   const effectivePersona = useMemo<'CUSTOMER' | 'KITCHEN' | 'CASHIER' | 'MANAGER' | 'OWNER' | 'BSS_SUPER_ADMIN'>(() => {
     if (activeModule === 'CUSTOMER_PORTAL' || (userRole === 'CUSTOMER' && !isOwnerUser && !isSuperAdminUser)) {
@@ -169,7 +173,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
     }
   }, [briefingOpenSignal]);
 
-  // Reset baselines when persona or environment changes
+  // Reset baselines when persona, tenant, or environment changes
   useEffect(() => {
     setLiveAlerts([]);
     setDataPrimed(false);
@@ -190,17 +194,17 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
     notifSeenIds.current.clear();
     paymentsInit.current = false;
     paymentStatusMap.current.clear();
-  }, [effectivePersona, environment, user.uid]);
+  }, [restaurantId, effectivePersona, environment, user.uid]);
 
-  // Auto-open login briefing popup once per login/persona once initial snapshot arrives
+  // Auto-open login briefing popup once per login/persona/tenant once initial snapshot arrives
   useEffect(() => {
     if (!dataPrimed) return;
-    const sessionKey = `${user.uid}:${effectivePersona}:${environment}`;
+    const sessionKey = `${user.uid}:${effectivePersona}:${environment}:${restaurantId}`;
     if (autoOpenedForKeyRef.current !== sessionKey) {
       autoOpenedForKeyRef.current = sessionKey;
       setShowBriefingModal(true);
     }
-  }, [dataPrimed, user.uid, effectivePersona, environment]);
+  }, [dataPrimed, user.uid, effectivePersona, environment, restaurantId]);
 
   // Auto-expire informational alerts after 18s (keep critical actionable alerts until handled or dismissed)
   useEffect(() => {
@@ -221,26 +225,28 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
 
   // Role-isolated Firestore real-time subscriptions
   useEffect(() => {
+    if (!restaurantId) return;
     const unsubs: Array<() => void> = [];
+    const custDocId = getTenantCustomerDocId(restaurantId, user.uid);
 
     if (effectivePersona === 'CUSTOMER') {
       unsubs.push(
         onSnapshot(
-          doc(db, 'customers', user.uid),
+          doc(db, 'customers', custDocId),
           (snap) => {
             setCustomerProfile(snap.exists() ? ({ id: snap.id, ...snap.data() } as CustomerDoc) : null);
           },
-          (err) => handleFirestoreError(err, OperationType.GET, `customers/${user.uid}`)
+          (err) => handleFirestoreError(err, OperationType.GET, `customers/${custDocId}`)
         )
       );
 
       unsubs.push(
         onSnapshot(
-          doc(db, 'loyaltyAccounts', user.uid),
+          doc(db, 'loyaltyAccounts', custDocId),
           (snap) => {
             setLoyaltyAccount(snap.exists() ? ({ id: snap.id, ...snap.data() } as LoyaltyAccountDoc) : null);
           },
-          (err) => handleFirestoreError(err, OperationType.GET, `loyaltyAccounts/${user.uid}`)
+          (err) => handleFirestoreError(err, OperationType.GET, `loyaltyAccounts/${custDocId}`)
         )
       );
 
@@ -248,7 +254,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
         onSnapshot(
           query(
             collection(db, 'loyaltyTransactions'),
-            where('restaurantId', '==', RESTAURANT_ID),
+            where('restaurantId', '==', restaurantId),
             where('customerUid', '==', user.uid)
           ),
           (snap) => {
@@ -267,7 +273,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
                       tx.type === 'EARN'
                         ? `Earned ${sign}${tx.points} Loyalty Points!`
                         : `Loyalty Points ${tx.type}: ${sign}${tx.points} pts`,
-                    subtitle: tx.note || 'Meera Veg Loyalty Rewards',
+                    subtitle: tx.note || `${hotelName} Loyalty Rewards`,
                     accentClass: 'border-amber-300 bg-amber-50/95',
                     actionLabel: 'View Points',
                     onAction: () => {
@@ -290,7 +296,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
         onSnapshot(
           query(
             collection(db, 'orders'),
-            where('restaurantId', '==', RESTAURANT_ID),
+            where('restaurantId', '==', restaurantId),
             where('customerUid', '==', user.uid)
           ),
           (snap) => {
@@ -346,7 +352,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
         onSnapshot(
           query(
             collection(db, 'bills'),
-            where('restaurantId', '==', RESTAURANT_ID),
+            where('restaurantId', '==', restaurantId),
             where('customerUid', '==', user.uid)
           ),
           (snap) => {
@@ -390,7 +396,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
         onSnapshot(
           query(
             collection(db, 'discounts'),
-            where('restaurantId', '==', RESTAURANT_ID),
+            where('restaurantId', '==', restaurantId),
             where('status', '==', 'ACTIVE')
           ),
           (snap) => {
@@ -426,7 +432,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
     if (effectivePersona === 'KITCHEN') {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'kitchenTickets'), where('restaurantId', '==', RESTAURANT_ID)),
+          query(collection(db, 'kitchenTickets'), where('restaurantId', '==', restaurantId)),
           (snap) => {
             const list = snap.docs
               .map((d) => ({ id: d.id, ...d.data() } as KitchenTicketDoc))
@@ -486,7 +492,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'menuItems'), where('restaurantId', '==', RESTAURANT_ID)),
+          query(collection(db, 'menuItems'), where('restaurantId', '==', restaurantId)),
           (snap) => {
             setMenuItems(snap.docs.map((d) => ({ id: d.id, ...d.data() } as MenuItemDoc)));
           },
@@ -498,7 +504,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
     if (effectivePersona === 'CASHIER' || effectivePersona === 'MANAGER' || effectivePersona === 'OWNER') {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'tables'), where('restaurantId', '==', RESTAURANT_ID)),
+          query(collection(db, 'tables'), where('restaurantId', '==', restaurantId)),
           (snap) => {
             setTables(
               snap.docs
@@ -513,7 +519,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'bills'), where('restaurantId', '==', RESTAURANT_ID)),
+          query(collection(db, 'bills'), where('restaurantId', '==', restaurantId)),
           (snap) => {
             setStaffBills(
               snap.docs
@@ -527,7 +533,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'payments'), where('restaurantId', '==', RESTAURANT_ID)),
+          query(collection(db, 'payments'), where('restaurantId', '==', restaurantId)),
           (snap) => {
             const list = snap.docs
               .map((d) => ({ id: d.id, ...d.data() } as PaymentDoc))
@@ -578,7 +584,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'notifications'), where('restaurantId', '==', RESTAURANT_ID)),
+          query(collection(db, 'notifications'), where('restaurantId', '==', restaurantId)),
           (snap) => {
             const list = snap.docs
               .map((d) => ({ id: d.id, ...d.data() } as NotificationDoc))
@@ -638,7 +644,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
     if (effectivePersona === 'CASHIER') {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'cashierShifts'), where('restaurantId', '==', RESTAURANT_ID)),
+          query(collection(db, 'cashierShifts'), where('restaurantId', '==', restaurantId)),
           (snap) => {
             setStaffShifts(
               snap.docs
@@ -654,7 +660,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
     if (effectivePersona === 'MANAGER' || effectivePersona === 'OWNER') {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'orders'), where('restaurantId', '==', RESTAURANT_ID)),
+          query(collection(db, 'orders'), where('restaurantId', '==', restaurantId)),
           (snap) => {
             const list = snap.docs
               .map((d) => ({ id: d.id, ...d.data() } as OrderDoc))
@@ -728,7 +734,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
     if (effectivePersona === 'OWNER') {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'menuItems'), where('restaurantId', '==', RESTAURANT_ID)),
+          query(collection(db, 'menuItems'), where('restaurantId', '==', restaurantId)),
           (snap) => {
             setMenuItems(snap.docs.map((d) => ({ id: d.id, ...d.data() } as MenuItemDoc)));
           },
@@ -754,7 +760,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [effectivePersona, environment, user.uid, userRole, settings?.soundNotificationsEnabled]);
+  }, [restaurantId, effectivePersona, environment, user.uid, userRole, settings?.soundNotificationsEnabled, hotelName]);
 
   // Derived Role Metrics for Briefing Modal
   const todayStr = formatDateIST(new Date());
@@ -813,7 +819,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
                 <div>
                   <h2 className="font-display text-lg font-bold text-zinc-900">
                     {effectivePersona === 'CUSTOMER' &&
-                      `Welcome${customerProfile?.name ? `, ${customerProfile.name.split(' ')[0]}` : ' to Meera Veg'}!`}
+                      `Welcome${customerProfile?.name ? `, ${customerProfile.name.split(' ')[0]}` : ` to ${hotelName}`}!`}
                     {effectivePersona === 'KITCHEN' && 'Kitchen Shift Work Briefing'}
                     {effectivePersona === 'CASHIER' && 'Cashier & Billing Work Briefing'}
                     {effectivePersona === 'MANAGER' && 'Manager Floor & Service Briefing'}
@@ -822,7 +828,7 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
                   </h2>
                   <p className="text-xs text-zinc-500">
                     {effectivePersona === 'CUSTOMER'
-                      ? 'Your orders, loyalty points & active Meera Veg dining offers'
+                      ? `Your orders, loyalty points & active ${hotelName} dining offers`
                       : `Live operational summary as of ${formatTimeIST(new Date())} IST`}
                   </p>
                 </div>

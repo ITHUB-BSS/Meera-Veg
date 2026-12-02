@@ -12,7 +12,7 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import QRCode from 'qrcode';
-import { Download, Plus, Printer, QrCode, Shield, Trash2 } from 'lucide-react';
+import { Download, Plus, Printer, QrCode, Shield, Sparkles, Trash2 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   type AppEnvironment,
@@ -22,13 +22,18 @@ import {
   type RestaurantDoc,
   type RoleAssignmentDoc,
   type SettingsDoc,
+  type TenantSubscriptionDoc,
   type UserRole,
-  BRANCH_ID,
-  RESTAURANT_ID,
+  DEFAULT_RESTAURANT_ID,
+  formatDateIST,
+  getTenantSettingsDocId,
+  PLATFORM_NAME,
 } from '../types';
 import { authedFetch, logAuditEvent, syncPublicBranding } from '../services/posService';
 
 interface AdminSettingsProps {
+  restaurantId: string;
+  branchId: string;
   user: User;
   userRole: UserRole;
   environment: AppEnvironment;
@@ -36,9 +41,12 @@ interface AdminSettingsProps {
   branch: BranchDoc | null;
   settings: SettingsDoc | null;
   publicBranding?: PublicBrandingDoc | null;
+  subscription?: TenantSubscriptionDoc | null;
 }
 
 export const AdminSettings: React.FC<AdminSettingsProps> = ({
+  restaurantId,
+  branchId,
   user,
   userRole,
   environment,
@@ -46,6 +54,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   branch,
   settings,
   publicBranding,
+  subscription,
 }) => {
   const [tables, setTables] = useState<DiningTableDoc[]>([]);
   const [roles, setRoles] = useState<RoleAssignmentDoc[]>([]);
@@ -53,19 +62,20 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
 
   // Restaurant & Branch Branding forms
   const [restaurantName, setRestaurantName] = useState(
-    restaurant?.name || publicBranding?.restaurantName || 'Meera Veg'
+    restaurant?.name || publicBranding?.restaurantName || PLATFORM_NAME
   );
   const [branchLabel, setBranchLabel] = useState(
-    branch?.name || publicBranding?.branchLabel || 'Hadapsar, Pune'
+    branch?.name || publicBranding?.branchLabel || 'Main Branch'
   );
   const [tagline, setTagline] = useState(
-    restaurant?.tagline || publicBranding?.tagline || 'Authentic Indian Vegetarian Dining — Gadital, Hadapsar, Pune'
+    restaurant?.tagline || publicBranding?.tagline || 'Digital QR Ordering, Kitchen Display & GST Billing'
   );
   const [heroImageUrl, setHeroImageUrl] = useState(
     restaurant?.heroImageUrl || publicBranding?.heroImageUrl || '/src/assets/images/meera_hero_dining_1795957103348.jpg'
   );
   const [logoUrl, setLogoUrl] = useState(restaurant?.logoUrl || publicBranding?.logoUrl || '');
-  const [lunchHours, setLunchHours] = useState(branch?.lunchHours || publicBranding?.lunchHours || '7:30 AM - 3:00 PM');
+  const [officialMenuPdfUrl, setOfficialMenuPdfUrl] = useState(restaurant?.officialMenuPdfUrl || '');
+  const [lunchHours, setLunchHours] = useState(branch?.lunchHours || publicBranding?.lunchHours || '8:00 AM - 3:30 PM');
   const [dinnerHours, setDinnerHours] = useState(branch?.dinnerHours || publicBranding?.dinnerHours || '5:30 PM - 11:00 PM');
   const [gstin, setGstin] = useState(restaurant?.gstin || '');
   const [branchAddress, setBranchAddress] = useState(branch?.address || '');
@@ -77,14 +87,14 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   const [gstRate, setGstRate] = useState(String(settings?.defaultGstRate ?? 5));
   const [serviceRate, setServiceRate] = useState(String(settings?.serviceChargeRate ?? 0));
   const [upiId, setUpiId] = useState(settings?.merchantUpiId || '');
-  const [upiName, setUpiName] = useState(settings?.merchantDisplayName || 'Meera Veg Hadapsar');
+  const [upiName, setUpiName] = useState(settings?.merchantDisplayName || restaurant?.name || PLATFORM_NAME);
   const [bankRef, setBankRef] = useState(settings?.merchantBankRef || '');
   const [loyaltyEarn, setLoyaltyEarn] = useState(String(settings?.loyaltyEarnPer100 ?? 5));
   const [loyaltyVal, setLoyaltyVal] = useState(String(settings?.loyaltyPointValueInr ?? 0.5));
   const [loyaltyMin, setLoyaltyMin] = useState(String(settings?.loyaltyMinRedeemPoints ?? 20));
   const [loyaltyMaxPct, setLoyaltyMaxPct] = useState(String(settings?.loyaltyMaxRedeemPercent ?? 25));
-  const [waTemplate, setWaTemplate] = useState(settings?.whatsappTemplateName || 'meera_veg_invoice_receipt');
-  const [invoicePrefix, setInvoicePrefix] = useState(settings?.invoicePrefix || 'MV-INV');
+  const [waTemplate, setWaTemplate] = useState(settings?.whatsappTemplateName || 'hotel_invoice_receipt');
+  const [invoicePrefix, setInvoicePrefix] = useState(settings?.invoicePrefix || 'INV');
   const [printerSize, setPrinterSize] = useState<'80mm' | '58mm' | 'A4'>(settings?.printerPaperSize || '80mm');
 
   // New Table & New Staff Role
@@ -102,10 +112,10 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   const [msg, setMsg] = useState<string>('');
 
   useEffect(() => {
-    setRestaurantName(restaurant?.name || publicBranding?.restaurantName || 'Meera Veg');
-    setBranchLabel(branch?.name || publicBranding?.branchLabel || 'Hadapsar, Pune');
+    setRestaurantName(restaurant?.name || publicBranding?.restaurantName || PLATFORM_NAME);
+    setBranchLabel(branch?.name || publicBranding?.branchLabel || 'Main Branch');
     setTagline(
-      restaurant?.tagline || publicBranding?.tagline || 'Authentic Indian Vegetarian Dining — Gadital, Hadapsar, Pune'
+      restaurant?.tagline || publicBranding?.tagline || 'Digital QR Ordering, Kitchen Display & GST Billing'
     );
     setHeroImageUrl(
       restaurant?.heroImageUrl ||
@@ -113,7 +123,8 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
         '/src/assets/images/meera_hero_dining_1795957103348.jpg'
     );
     setLogoUrl(restaurant?.logoUrl || publicBranding?.logoUrl || '');
-    setLunchHours(branch?.lunchHours || publicBranding?.lunchHours || '7:30 AM - 3:00 PM');
+    setOfficialMenuPdfUrl(restaurant?.officialMenuPdfUrl || '');
+    setLunchHours(branch?.lunchHours || publicBranding?.lunchHours || '8:00 AM - 3:30 PM');
     setDinnerHours(branch?.dinnerHours || publicBranding?.dinnerHours || '5:30 PM - 11:00 PM');
     setGstin(restaurant?.gstin || '');
     setSupportAccess(Boolean(restaurant?.supportAccessGranted));
@@ -124,21 +135,22 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       setGstRate(String(settings.defaultGstRate));
       setServiceRate(String(settings.serviceChargeRate));
       setUpiId(settings.merchantUpiId || '');
-      setUpiName(settings.merchantDisplayName || 'Meera Veg Hadapsar');
+      setUpiName(settings.merchantDisplayName || restaurant?.name || PLATFORM_NAME);
       setBankRef(settings.merchantBankRef || '');
       setLoyaltyEarn(String(settings.loyaltyEarnPer100));
       setLoyaltyVal(String(settings.loyaltyPointValueInr));
       setLoyaltyMin(String(settings.loyaltyMinRedeemPoints ?? 20));
       setLoyaltyMaxPct(String(settings.loyaltyMaxRedeemPercent ?? 25));
-      setWaTemplate(settings.whatsappTemplateName || 'meera_veg_invoice_receipt');
-      setInvoicePrefix(settings.invoicePrefix || 'MV-INV');
+      setWaTemplate(settings.whatsappTemplateName || 'hotel_invoice_receipt');
+      setInvoicePrefix(settings.invoicePrefix || 'INV');
       setPrinterSize(settings.printerPaperSize || '80mm');
     }
   }, [restaurant, branch, settings, publicBranding]);
 
   useEffect(() => {
+    if (!restaurantId) return;
     const unsubTables = onSnapshot(
-      query(collection(db, 'tables'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'tables'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         const list = snap.docs
           .map((d) => ({ id: d.id, ...d.data() } as DiningTableDoc))
@@ -149,7 +161,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     );
 
     const unsubRoles = onSnapshot(
-      query(collection(db, 'roles'), where('restaurantId', '==', RESTAURANT_ID)),
+      query(collection(db, 'roles'), where('restaurantId', '==', restaurantId)),
       (snap) => {
         setRoles(snap.docs.map((d) => ({ id: d.id, ...d.data() } as RoleAssignmentDoc)));
       },
@@ -171,7 +183,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       unsubTables();
       unsubRoles();
     };
-  }, []);
+  }, [restaurantId]);
 
   // Generate QR images for every table
   useEffect(() => {
@@ -181,39 +193,47 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       for (const t of tables) {
         const url = `${window.location.origin}/?mode=qr&table=${encodeURIComponent(t.id)}&token=${encodeURIComponent(
           t.qrToken
-        )}`;
+        )}&restaurant=${encodeURIComponent(restaurantId)}&branch=${encodeURIComponent(branchId)}`;
         next[t.id] = await QRCode.toDataURL(url, { width: 180, margin: 1 });
       }
       if (active) setQrImages(next);
     }
-    if (tables.length > 0) void buildQrs();
+    if (tables.length > 0) {
+      void buildQrs();
+    } else {
+      setQrImages({});
+    }
     return () => {
       active = false;
     };
-  }, [tables]);
+  }, [tables, restaurantId, branchId]);
 
   async function saveAllConfig(e: React.FormEvent) {
     e.preventDefault();
-    const cleanRestName = restaurantName.trim() || 'Meera Veg';
-    const cleanBranchLabel = branchLabel.trim() || 'Hadapsar, Pune';
-    const cleanAddress = branchAddress.trim() || 'Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune 411028';
+    if (!restaurantId || !branchId) return;
+    const settingsDocId = getTenantSettingsDocId(restaurantId);
+    const cleanRestName = restaurantName.trim() || PLATFORM_NAME;
+    const cleanBranchLabel = branchLabel.trim() || 'Main Branch';
+    const cleanAddress = branchAddress.trim() || 'India';
     const cleanPhone = branchPhone.trim();
     const cleanTagline = tagline.trim();
-    const cleanHero = heroImageUrl.trim() || '/src/assets/images/meera_hero_dining_1795957103348.jpg';
-    const cleanLogo = logoUrl.trim();
-    const cleanLunch = lunchHours.trim() || '7:30 AM - 3:00 PM';
+    const cleanHero = heroImageUrl.trim().slice(0, 295) || '/src/assets/images/meera_hero_dining_1795957103348.jpg';
+    const cleanLogo = logoUrl.trim().slice(0, 295);
+    const cleanPdfUrl = officialMenuPdfUrl.trim().slice(0, 295);
+    const cleanLunch = lunchHours.trim() || '8:00 AM - 3:30 PM';
     const cleanDinner = dinnerHours.trim() || '5:30 PM - 11:00 PM';
 
-    await updateDoc(doc(db, 'restaurants', RESTAURANT_ID), {
+    await updateDoc(doc(db, 'restaurants', restaurantId), {
       name: cleanRestName,
-      tagline: cleanTagline,
+      tagline: cleanTagline.slice(0, 200),
       heroImageUrl: cleanHero,
       logoUrl: cleanLogo,
-      gstin: gstin.trim(),
+      officialMenuPdfUrl: cleanPdfUrl,
+      gstin: gstin.trim().slice(0, 20),
       supportAccessGranted: supportAccess,
       updatedAt: serverTimestamp(),
     });
-    await updateDoc(doc(db, 'branches', BRANCH_ID), {
+    await updateDoc(doc(db, 'branches', branchId), {
       name: cleanBranchLabel,
       address: cleanAddress,
       phone: cleanPhone,
@@ -221,7 +241,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       dinnerHours: cleanDinner,
       updatedAt: serverTimestamp(),
     });
-    await updateDoc(doc(db, 'settings', 'default'), {
+    await updateDoc(doc(db, 'settings', settingsDocId), {
       gstEnabled,
       defaultGstRate: Number(gstRate || 0),
       serviceChargeRate: Number(serviceRate || 0),
@@ -233,11 +253,13 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       loyaltyMinRedeemPoints: Number(loyaltyMin || 20),
       loyaltyMaxRedeemPercent: Number(loyaltyMaxPct || 25),
       whatsappTemplateName: waTemplate.trim(),
-      invoicePrefix: invoicePrefix.trim() || 'MV-INV',
+      invoicePrefix: invoicePrefix.trim() || 'INV',
       printerPaperSize: printerSize,
       updatedAt: serverTimestamp(),
     });
     await syncPublicBranding({
+      restaurantId,
+      branchId,
       actorUid: user.uid,
       restaurantName: cleanRestName,
       branchLabel: cleanBranchLabel,
@@ -248,34 +270,39 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       dinnerHours: cleanDinner,
       heroImageUrl: cleanHero,
       logoUrl: cleanLogo,
-      website: restaurant?.website || 'https://meeraveg.in/',
+      website: restaurant?.website || '',
     });
     await logAuditEvent({
+      restaurantId,
+      branchId,
       environment,
       actorUid: user.uid,
       actorEmail: user.email || '',
       actorRole: userRole,
       action: 'UPDATE_RESTAURANT_SETTINGS',
       entityType: 'settings',
-      entityId: 'default',
+      entityId: settingsDocId,
       summary: `Updated Sign-In branding (${cleanRestName}), GST, Direct UPI, Loyalty, Invoice, and Branch configuration.`,
     });
-    setMsg('Restaurant branding and settings saved to Firebase (Sign-In screen updated).');
+    setMsg('Hotel branding and settings saved to Firebase (Sign-In screen updated).');
   }
 
   async function toggleEnvironment(nextEnv: AppEnvironment) {
-    await updateDoc(doc(db, 'restaurants', RESTAURANT_ID), {
+    if (!restaurantId || !branchId) return;
+    await updateDoc(doc(db, 'restaurants', restaurantId), {
       environment: nextEnv,
       updatedAt: serverTimestamp(),
     });
     await logAuditEvent({
+      restaurantId,
+      branchId,
       environment: nextEnv,
       actorUid: user.uid,
       actorEmail: user.email || '',
       actorRole: userRole,
       action: 'SWITCH_ENVIRONMENT',
       entityType: 'restaurant',
-      entityId: RESTAURANT_ID,
+      entityId: restaurantId,
       summary: `Switched operational environment to ${nextEnv} MODE.`,
     });
     setMsg(`Operational mode switched to ${nextEnv}.`);
@@ -283,13 +310,25 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
 
   async function handleAddTable(e: React.FormEvent) {
     e.preventDefault();
+    if (!restaurantId || !branchId) return;
+    if (subscription?.maxTables && tables.length >= subscription.maxTables) {
+      setMsg(
+        `Table limit reached (${tables.length}/${subscription.maxTables} tables allowed on ${subscription.planName}). Upgrade plan in Super Admin to add more tables.`
+      );
+      return;
+    }
     const num = newTableNumber.trim().padStart(2, '0');
     if (!num) return;
-    const tableId = `table-${num.replace(/[^a-zA-Z0-9_-]/g, '')}`;
-    const qrToken = `MV${num}${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+    const cleanNum = num.replace(/[^a-zA-Z0-9_-]/g, '');
+    const tableId =
+      restaurantId === DEFAULT_RESTAURANT_ID
+        ? `table-${cleanNum}`
+        : `${restaurantId}-table-${cleanNum}`;
+    const prefix = restaurantId === DEFAULT_RESTAURANT_ID ? 'MV' : restaurantId.slice(0, 3).toUpperCase();
+    const qrToken = `${prefix}${cleanNum}${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
     await setDoc(doc(db, 'tables', tableId), {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
+      restaurantId,
+      branchId,
       tableNumber: num,
       label: `Table ${num}`,
       capacity: Number(newTableCapacity || 4),
@@ -309,13 +348,14 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
 
   async function handleAddStaffRole(e: React.FormEvent) {
     e.preventDefault();
+    if (!restaurantId || !branchId) return;
     const cleanEmail = staffEmail.trim().toLowerCase();
     if (!cleanEmail) return;
     const roleId = `invite-${cleanEmail.replace(/[^a-z0-9]/g, '-')}`;
     await setDoc(doc(db, 'roles', roleId), {
       email: cleanEmail,
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
+      restaurantId,
+      branchId,
       role: staffRole,
       isActive: true,
       status: 'ACTIVE',
@@ -371,15 +411,36 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
         </div>
       )}
 
+      {subscription && (
+        <div className="bg-white border border-zinc-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Sparkles className="w-5 h-5 text-emerald-800 shrink-0" />
+            <div>
+              <div className="text-sm font-semibold text-zinc-900">
+                {PLATFORM_NAME} Subscription · {subscription.planName} Plan ({subscription.billingCycle})
+              </div>
+              <div className="text-xs text-zinc-500 mt-0.5">
+                Status: <strong className="text-zinc-900">{subscription.status}</strong> · Tables Used:{' '}
+                <span className="font-mono font-semibold text-zinc-900">
+                  {tables.length}/{subscription.maxTables}
+                </span>{' '}
+                · Valid Until: <span className="font-mono">{formatDateIST(subscription.expiresAt)}</span>
+              </div>
+            </div>
+          </div>
+          <div className="text-xs text-zinc-500 font-mono">Tenant ID: {restaurantId}</div>
+        </div>
+      )}
+
       {/* Main Restaurant Settings Form */}
       <form onSubmit={saveAllConfig} className="bg-white border border-zinc-200 rounded-xl p-6 space-y-6">
         <div className="space-y-4">
           <div>
             <h2 className="font-display text-base font-semibold text-zinc-900">
-              Restaurant &amp; Sign-In Page Branding
+              Hotel &amp; Sign-In Page Branding
             </h2>
             <p className="text-xs text-zinc-500">
-              Synced to Firestore (`restaurants`, `branches`, and `publicBranding/default`) so the Sign-In portal and QR menu reflect your live brand.
+              Synced to Firestore (`restaurants`, `branches`, and tenant `publicBranding`) so the Sign-In portal, receipts, and QR menu reflect your hotel brand.
             </p>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
@@ -486,6 +547,19 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           </div>
         </div>
 
+        <div>
+          <label className="block text-xs font-medium text-zinc-700 mb-1">
+            Official Menu PDF URL (Optional — for 1-Click AI Menu Import)
+          </label>
+          <input
+            type="url"
+            value={officialMenuPdfUrl}
+            onChange={(e) => setOfficialMenuPdfUrl(e.target.value)}
+            placeholder="https://yourhotel.com/menu.pdf"
+            className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg font-mono"
+          />
+        </div>
+
         <div className="grid grid-cols-2 md:grid-cols-5 gap-4 pt-4 border-t border-zinc-100">
           <label className="flex items-center gap-2 text-xs font-medium text-zinc-800">
             <input type="checkbox" checked={gstEnabled} onChange={(e) => setGstEnabled(e.target.checked)} />
@@ -541,7 +615,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               type="text"
               value={upiId}
               onChange={(e) => setUpiId(e.target.value)}
-              placeholder="meeraveg@okaxis"
+              placeholder="hotelname@okaxis"
               className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg font-mono"
             />
           </div>
@@ -560,7 +634,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               type="text"
               value={bankRef}
               onChange={(e) => setBankRef(e.target.value)}
-              placeholder="HDFC Hadapsar Current A/C"
+              placeholder="Current A/C Reference"
               className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg"
             />
           </div>
@@ -717,49 +791,49 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               <p className="font-mono text-[11px] text-zinc-500 mt-2">{t.qrToken}</p>
               <div className="flex items-center gap-2 mt-3 no-print">
                 {qrImages[t.id] && (
-                  <a
-                    href={qrImages[t.id]}
-                    download={`MeeraVeg-${t.label.replace(/\s+/g, '-')}-QR.png`}
-                    className="px-2.5 py-1 border border-zinc-200 rounded text-xs text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-1"
+                    <a
+                      href={qrImages[t.id]}
+                      download={`${(restaurantName || PLATFORM_NAME).replace(/\s+/g, '')}-${t.label.replace(/\s+/g, '-')}-QR.png`}
+                      className="px-2.5 py-1 border border-zinc-200 rounded text-xs text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-1"
+                    >
+                      <Download className="w-3 h-3" />
+                      PNG
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void updateDoc(doc(db, 'tables', t.id), {
+                        isEnabled: !t.isEnabled,
+                        updatedAt: serverTimestamp(),
+                      })
+                    }
+                    className="px-2.5 py-1 border border-zinc-200 rounded text-xs text-zinc-700 hover:bg-zinc-50"
                   >
-                    <Download className="w-3 h-3" />
-                    PNG
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() =>
-                    void updateDoc(doc(db, 'tables', t.id), {
-                      isEnabled: !t.isEnabled,
-                      updatedAt: serverTimestamp(),
-                    })
-                  }
-                  className="px-2.5 py-1 border border-zinc-200 rounded text-xs text-zinc-700 hover:bg-zinc-50"
-                >
-                  {t.isEnabled ? 'Disable' : 'Enable'}
-                </button>
+                    {t.isEnabled ? 'Disable' : 'Enable'}
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
-      </section>
+            ))}
+          </div>
+        </section>
 
-      {/* Staff Roles & RBAC */}
-      <section className="bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
-        <div className="flex items-center gap-2">
-          <Shield className="w-4 h-4 text-emerald-800" />
-          <h2 className="font-display text-lg font-semibold text-zinc-900">Staff Role Access Control</h2>
-        </div>
+        {/* Staff Roles & RBAC */}
+        <section className="bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
+          <div className="flex items-center gap-2">
+            <Shield className="w-4 h-4 text-emerald-800" />
+            <h2 className="font-display text-lg font-semibold text-zinc-900">Staff Role Access Control</h2>
+          </div>
 
-        <form onSubmit={handleAddStaffRole} className="flex flex-wrap gap-3">
-          <input
-            type="email"
-            required
-            value={staffEmail}
-            onChange={(e) => setStaffEmail(e.target.value)}
-            placeholder="Staff Google Email (e.g. manager@meeraveg.in)"
-            className="flex-1 min-w-[240px] px-3.5 py-2 text-sm border border-zinc-200 rounded-lg"
-          />
+          <form onSubmit={handleAddStaffRole} className="flex flex-wrap gap-3">
+            <input
+              type="email"
+              required
+              value={staffEmail}
+              onChange={(e) => setStaffEmail(e.target.value)}
+              placeholder="Staff Google Email (e.g. manager@yourhotel.com)"
+              className="flex-1 min-w-[240px] px-3.5 py-2 text-sm border border-zinc-200 rounded-lg"
+            />
           <select
             value={staffRole}
             onChange={(e) => setStaffRole(e.target.value as UserRole)}

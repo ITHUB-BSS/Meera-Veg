@@ -19,15 +19,18 @@ import {
   type DiscountDoc,
   type MenuCategoryDoc,
   type MenuItemDoc,
+  type RestaurantDoc,
   type UserRole,
-  BRANCH_ID,
+  DEFAULT_RESTAURANT_ID,
   formatInr,
   OFFICIAL_MENU_PDF_URL,
-  RESTAURANT_ID,
 } from '../types';
 import { authedFetch, logAuditEvent } from '../services/posService';
 
 interface MenuManagementProps {
+  restaurantId: string;
+  branchId: string;
+  restaurant?: RestaurantDoc | null;
   user: User;
   userRole: UserRole;
   environment: AppEnvironment;
@@ -54,11 +57,22 @@ const IMAGE_PRESETS = [
   { label: 'Gulab Jamun', value: '/src/assets/images/dish_gulab_jamun_1795957104712.jpg' },
 ];
 
-export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, environment }) => {
+export const MenuManagement: React.FC<MenuManagementProps> = ({
+  restaurantId,
+  branchId,
+  restaurant,
+  user,
+  userRole,
+  environment,
+}) => {
   const [categories, setCategories] = useState<MenuCategoryDoc[]>([]);
   const [items, setItems] = useState<MenuItemDoc[]>([]);
   const [offers, setOffers] = useState<DiscountDoc[]>([]);
   const [activeTab, setActiveTab] = useState<'LIVE_MENU' | 'PDF_IMPORT' | 'OFFERS'>('PDF_IMPORT');
+  const menuPdfUrl =
+    restaurant?.officialMenuPdfUrl?.trim() ||
+    (restaurantId === DEFAULT_RESTAURANT_ID ? OFFICIAL_MENU_PDF_URL : '');
+  const hotelLabel = restaurant?.name || 'Hotel';
 
   // PDF Import & Verification state
   const [importing, setImporting] = useState(false);
@@ -101,7 +115,9 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
   } | null>(null);
 
   useEffect(() => {
-    const catQ = query(collection(db, 'menuCategories'), where('restaurantId', '==', RESTAURANT_ID));
+    if (!restaurantId) return;
+    setDraftItems([]);
+    const catQ = query(collection(db, 'menuCategories'), where('restaurantId', '==', restaurantId));
     const unsubCat = onSnapshot(
       catQ,
       (snap) => {
@@ -109,14 +125,20 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
           .map((d) => ({ id: d.id, ...d.data() } as MenuCategoryDoc))
           .sort((a, b) => a.displayOrder - b.displayOrder);
         setCategories(list);
-        if (list.length > 0 && !itemForm.categoryId) {
-          setItemForm((prev) => ({ ...prev, categoryId: list[0].id }));
+        if (list.length > 0) {
+          setItemForm((prev) =>
+            prev.categoryId && list.some((c) => c.id === prev.categoryId)
+              ? prev
+              : { ...prev, categoryId: list[0].id }
+          );
+        } else {
+          setItemForm((prev) => (prev.categoryId ? { ...prev, categoryId: '' } : prev));
         }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'menuCategories')
     );
 
-    const itemQ = query(collection(db, 'menuItems'), where('restaurantId', '==', RESTAURANT_ID));
+    const itemQ = query(collection(db, 'menuItems'), where('restaurantId', '==', restaurantId));
     const unsubItems = onSnapshot(
       itemQ,
       (snap) => {
@@ -125,7 +147,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
       (err) => handleFirestoreError(err, OperationType.LIST, 'menuItems')
     );
 
-    const offersQ = query(collection(db, 'discounts'), where('restaurantId', '==', RESTAURANT_ID));
+    const offersQ = query(collection(db, 'discounts'), where('restaurantId', '==', restaurantId));
     const unsubOffers = onSnapshot(
       offersQ,
       (snap) => {
@@ -139,13 +161,20 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
       unsubItems();
       unsubOffers();
     };
-  }, [itemForm.categoryId]);
+  }, [restaurantId]);
 
   async function runPdfExtraction(reqPayload: {
     sourceType: 'OFFICIAL_URL' | 'UPLOADED_PDF';
     pdfBase64?: string;
     fileName?: string;
   }) {
+    if (reqPayload.sourceType === 'OFFICIAL_URL' && !menuPdfUrl) {
+      setStatusMsg({
+        type: 'error',
+        text: 'No preset menu PDF URL configured for this hotel. Upload your menu PDF file or configure an Official Menu PDF URL in Admin Settings.',
+      });
+      return;
+    }
     setLastImportRequest(reqPayload);
     setImporting(true);
     setStatusMsg(null);
@@ -155,6 +184,8 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
         body: JSON.stringify({
           sourceType: reqPayload.sourceType,
           pdfBase64: reqPayload.pdfBase64,
+          menuPdfUrl,
+          restaurantName: hotelLabel,
         }),
       });
       const data = await resp.json();
@@ -178,8 +209,8 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
         needsReview: Boolean(it.needsReview) || Number(it.price || 0) <= 0,
       }));
       setDraftItems(mapped);
-      setImportSource(reqPayload.fileName || data.source || OFFICIAL_MENU_PDF_URL);
-      const sourceText = reqPayload.fileName || 'the official Meera Veg menu PDF';
+      setImportSource(reqPayload.fileName || data.source || menuPdfUrl);
+      const sourceText = reqPayload.fileName || `${hotelLabel} official menu PDF`;
       const modelNote = data.modelUsed ? ` (${data.modelUsed})` : '';
       setStatusMsg({
         type: 'success',
@@ -243,8 +274,8 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
           const catId = `CAT-${cname.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}-${Date.now().toString(36)}`;
           catMap.set(cname.toLowerCase(), catId);
           batch.set(doc(db, 'menuCategories', catId), {
-            restaurantId: RESTAURANT_ID,
-            branchId: BRANCH_ID,
+            restaurantId,
+            branchId,
             name: cname,
             description: '',
             displayOrder: orderCounter++,
@@ -262,8 +293,8 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
         const catId = catMap.get(item.categoryName.trim().toLowerCase()) || Array.from(catMap.values())[0];
         const itemId = `ITEM-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
         batch.set(doc(db, 'menuItems', itemId), {
-          restaurantId: RESTAURANT_ID,
-          branchId: BRANCH_ID,
+          restaurantId,
+          branchId,
           categoryId: catId,
           categoryName: item.categoryName.trim(),
           name: item.name.trim(),
@@ -288,13 +319,15 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
 
       await batch.commit();
       await logAuditEvent({
+        restaurantId,
+        branchId,
         environment,
         actorUid: user.uid,
         actorEmail: user.email || '',
         actorRole: userRole,
         action: 'APPROVE_PUBLISH_PDF_MENU',
         entityType: 'menu',
-        entityId: RESTAURANT_ID,
+        entityId: restaurantId,
         summary: `Approved and published ${draftItems.length} dishes imported from ${importSource}.`,
       });
 
@@ -313,8 +346,8 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
     if (!newCatName.trim()) return;
     const catId = `CAT-${Date.now().toString(36).toUpperCase()}`;
     await setDoc(doc(db, 'menuCategories', catId), {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
+      restaurantId,
+      branchId,
       name: newCatName.trim(),
       description: '',
       displayOrder: Number(newCatOrder || 1),
@@ -354,8 +387,8 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
 
     const itemId = `ITEM-${Date.now().toString(36).toUpperCase()}`;
     await setDoc(doc(db, 'menuItems', itemId), {
-      restaurantId: RESTAURANT_ID,
-      branchId: BRANCH_ID,
+      restaurantId,
+      branchId,
       categoryId: itemForm.categoryId,
       categoryName: cat?.name || 'Menu',
       name: itemForm.name.trim(),
@@ -395,7 +428,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
         <div>
           <h1 className="font-display text-2xl font-bold text-zinc-900">Digital Menu &amp; PDF Verification</h1>
           <p className="text-sm text-zinc-500">
-            Import official Meera Veg menu PDF, verify every price, and manage live dishes without touching code
+            Import {hotelLabel} menu PDF, verify every price, and manage live dishes without touching code
           </p>
         </div>
 
@@ -461,39 +494,49 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
                   Official Menu PDF Source
                 </h2>
                 <p className="text-xs text-zinc-600 mt-1 break-all">
-                  Primary URL: <span className="font-mono">{OFFICIAL_MENU_PDF_URL}</span>
+                  {menuPdfUrl ? (
+                    <>
+                      Primary URL: <span className="font-mono">{menuPdfUrl}</span>
+                    </>
+                  ) : (
+                    'Upload your hotel menu PDF file below or set an Official Menu PDF URL in Admin Settings.'
+                  )}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => setShowPdfPreview(!showPdfPreview)}
-                  className="min-h-[40px] px-4 py-2 border border-zinc-200 rounded-lg text-xs font-medium text-zinc-800 hover:bg-zinc-50 inline-flex items-center gap-2"
-                >
-                  <FileText className="w-4 h-4" />
-                  <span>{showPdfPreview ? 'Hide Official PDF' : 'Preview Official PDF'}</span>
-                </button>
+                {menuPdfUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPdfPreview(!showPdfPreview)}
+                    className="min-h-[40px] px-4 py-2 border border-zinc-200 rounded-lg text-xs font-medium text-zinc-800 hover:bg-zinc-50 inline-flex items-center gap-2"
+                  >
+                    <FileText className="w-4 h-4" />
+                    <span>{showPdfPreview ? 'Hide Official PDF' : 'Preview Official PDF'}</span>
+                  </button>
+                )}
                 <label className="min-h-[40px] px-4 py-2 border border-zinc-200 rounded-lg text-xs font-medium text-zinc-800 hover:bg-zinc-50 inline-flex items-center gap-2 cursor-pointer">
                   <Upload className="w-4 h-4" />
                   <span>Upload PDF File</span>
                   <input type="file" accept="application/pdf" className="hidden" onChange={handleUploadPdf} />
                 </label>
-                <button
-                  type="button"
-                  disabled={importing}
-                  onClick={() => void handleImportOfficialPdf()}
-                  className="min-h-[40px] px-5 py-2 bg-emerald-800 text-white text-xs font-semibold rounded-lg hover:bg-emerald-900 disabled:opacity-50"
-                >
-                  {importing ? 'Extracting Official PDF...' : 'Extract Official Meera Veg PDF'}
-                </button>
+                {menuPdfUrl && (
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => void handleImportOfficialPdf()}
+                    className="min-h-[40px] px-5 py-2 bg-emerald-800 text-white text-xs font-semibold rounded-lg hover:bg-emerald-900 disabled:opacity-50"
+                  >
+                    {importing ? 'Extracting Menu PDF...' : `Extract ${hotelLabel} PDF`}
+                  </button>
+                )}
               </div>
             </div>
 
-            {showPdfPreview && (
+            {showPdfPreview && menuPdfUrl && (
               <div className="mt-5 border border-zinc-200 rounded-xl overflow-hidden h-[460px]">
                 <iframe
-                  title="Official Meera Veg Menu PDF"
-                  src="/api/menu/official-pdf"
+                  title={`${hotelLabel} Menu PDF`}
+                  src={`/api/menu/official-pdf?url=${encodeURIComponent(menuPdfUrl)}`}
                   className="w-full h-full"
                 />
               </div>
@@ -734,7 +777,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
             </h3>
             {items.length === 0 ? (
               <p className="text-sm text-zinc-500 py-8 text-center">
-                No menu items published yet. Import the official Meera Veg PDF or add items on the left.
+                No menu items published yet. Import your menu PDF or add items on the left.
               </p>
             ) : (
               <div className="overflow-x-auto">
@@ -828,8 +871,8 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
                 if (!offerForm.name.trim()) return;
                 const offerId = `OFFER-${Date.now().toString(36).toUpperCase()}`;
                 await setDoc(doc(db, 'discounts', offerId), {
-                  restaurantId: RESTAURANT_ID,
-                  branchId: BRANCH_ID,
+                  restaurantId,
+                  branchId,
                   name: offerForm.name.trim(),
                   type: offerForm.type,
                   value: Number(offerForm.value || 0),
@@ -842,6 +885,8 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
                   createdBy: user.uid,
                 });
                 await logAuditEvent({
+                  restaurantId,
+                  branchId,
                   environment,
                   actorUid: user.uid,
                   actorEmail: user.email || '',
@@ -901,7 +946,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ user, userRole, 
                   type="text"
                   value={offerForm.promoCode}
                   onChange={(e) => setOfferForm((p) => ({ ...p, promoCode: e.target.value }))}
-                  placeholder="Promo Code (e.g. MEERA10)"
+                  placeholder="Promo Code (e.g. WELCOME10)"
                   className="px-3 py-2 text-xs border border-zinc-200 rounded-lg font-mono uppercase"
                 />
                 <input

@@ -64,11 +64,9 @@ export const PrintableThermalReceipt: React.FC<PrintableThermalReceiptProps> = (
         ? 'w-full max-w-[340px] px-6 py-6 text-[11.5px]'
         : 'w-[80mm] max-w-[310px] px-4 py-5 text-[11px]';
 
-  const venueName = (restaurant?.name || settings?.merchantDisplayName || 'MEERA VEG').toUpperCase();
-  const addressText =
-    branch?.address ||
-    'Survey No 11/1, Neelkamal Building, Gadital, Hadapsar, Pune, Maharashtra 411028';
-  const phoneText = branch?.phone || '+91 8481813000';
+  const venueName = (restaurant?.name || settings?.merchantDisplayName || 'MY HOTEL').toUpperCase();
+  const addressText = branch?.address || '';
+  const phoneText = branch?.phone || '';
   const paymentMethodLabel = formatBillPaymentMethodLabel(bill, payments);
   const paymentRef = formatBillPaymentReference(payments);
   const orderRefs = (bill.orderIds || []).join(', ');
@@ -85,8 +83,8 @@ export const PrintableThermalReceipt: React.FC<PrintableThermalReceiptProps> = (
         <h2 className="text-[14px] font-bold tracking-[0.08em] uppercase text-zinc-950">
           {venueName}
         </h2>
-        <p className="text-[10px] text-zinc-700 mt-1 leading-snug">{addressText}</p>
-        <p className="text-[10px] text-zinc-700 mt-0.5">{phoneText}</p>
+        {addressText && <p className="text-[10px] text-zinc-700 mt-1 leading-snug">{addressText}</p>}
+        {phoneText && <p className="text-[10px] text-zinc-700 mt-0.5">{phoneText}</p>}
         {restaurant?.gstin && (
           <p className="text-[10px] text-zinc-700 mt-0.5">GSTIN: {restaurant.gstin}</p>
         )}
