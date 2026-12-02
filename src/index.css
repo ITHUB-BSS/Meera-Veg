@@ -31,6 +31,9 @@
 }
 
 @media print {
+  @page {
+    margin: 4mm;
+  }
   .no-print {
     display: none !important;
   }
@@ -40,5 +43,7 @@
   body {
     background: #FFFFFF !important;
     color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 }

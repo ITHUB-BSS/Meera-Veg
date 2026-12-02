@@ -17,12 +17,14 @@ import {
   CheckCircle2,
   CreditCard,
   Download,
+  Eye,
   MessageSquare,
   Printer,
   QrCode,
   RotateCcw,
   ShieldCheck,
   Wallet,
+  X,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
@@ -54,6 +56,7 @@ import {
   verifyAwaitingUpiPayment,
 } from '../services/posService';
 import { downloadInvoicePdf } from '../utils/exportUtils';
+import { PrintableThermalReceipt } from './PrintableThermalReceipt';
 
 interface BillingCashierPosProps {
   user: User;
@@ -106,6 +109,8 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
   const [refundPaymentId, setRefundPaymentId] = useState('');
   const [refundAmount, setRefundAmount] = useState('');
   const [refundReason, setRefundReason] = useState('');
+
+  const [receiptPreviewOpen, setReceiptPreviewOpen] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -290,6 +295,10 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
   useEffect(() => {
     setRedeemPointsInput(String(autoRedeemPoints));
   }, [autoRedeemPoints]);
+
+  useEffect(() => {
+    setRzpQrDataUrl('');
+  }, [selectedBill?.id]);
 
   // Pre-fill split amount with remaining balance & generate Merchant UPI QR
   useEffect(() => {
@@ -713,9 +722,15 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
     return rec > amt ? rec - amt : 0;
   }, [splitAmount, cashTendered]);
 
+  const activeReceiptQrDataUrl =
+    selectedBill && selectedBill.outstandingBalance > 0 && rzpQrDataUrl
+      ? rzpQrDataUrl
+      : upiQrDataUrl || undefined;
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-      {/* Header + Shift Action */}
+    <>
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6 print:hidden">
+        {/* Header + Shift Action */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-zinc-900">Cashier Billing &amp; Reconciliation</h1>
@@ -937,7 +952,20 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => downloadInvoicePdf(selectedBill, restaurant, branch, settings)}
+                      onClick={() => setReceiptPreviewOpen(true)}
+                      className="min-h-[38px] px-3 py-1.5 border border-zinc-200 rounded-lg text-xs font-medium text-zinc-800 hover:bg-zinc-50 inline-flex items-center gap-1.5"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Receipt Preview
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void downloadInvoicePdf(selectedBill, restaurant, branch, settings, {
+                          payments: billPayments,
+                          qrDataUrl: activeReceiptQrDataUrl,
+                        })
+                      }
                       className="min-h-[38px] px-3 py-1.5 border border-zinc-200 rounded-lg text-xs font-medium text-zinc-800 hover:bg-zinc-50 inline-flex items-center gap-1.5"
                     >
                       <Download className="w-3.5 h-3.5" />
@@ -946,10 +974,10 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
                     <button
                       type="button"
                       onClick={() => window.print()}
-                      className="min-h-[38px] px-3 py-1.5 border border-zinc-200 rounded-lg text-xs font-medium text-zinc-800 hover:bg-zinc-50 inline-flex items-center gap-1.5"
+                      className="min-h-[38px] px-3 py-1.5 bg-zinc-900 text-white rounded-lg text-xs font-medium hover:bg-zinc-800 inline-flex items-center gap-1.5"
                     >
                       <Printer className="w-3.5 h-3.5" />
-                      Print
+                      Print Receipt
                     </button>
                     {(userRole === 'OWNER' || userRole === 'MANAGER') && selectedBill.verifiedPaidAmount > 0 && (
                       <button
@@ -1480,6 +1508,81 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
           </form>
         </div>
       )}
+
+      {/* Thermal Receipt Preview Modal */}
+      {receiptPreviewOpen && selectedBill && (
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-zinc-100 rounded-2xl max-w-md w-full p-4 sm:p-5 space-y-4 my-auto">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-sm font-bold text-zinc-900">
+                  Thermal Receipt Preview ({settings?.printerPaperSize || '80mm'})
+                </h3>
+                <p className="text-[11px] text-zinc-500 font-mono">{selectedBill.invoiceNumber}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceiptPreviewOpen(false)}
+                className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200"
+                aria-label="Close receipt preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="max-h-[70vh] overflow-y-auto py-2 px-1">
+              <PrintableThermalReceipt
+                bill={selectedBill}
+                payments={billPayments}
+                restaurant={restaurant}
+                branch={branch}
+                settings={settings}
+                overrideQrDataUrl={activeReceiptQrDataUrl}
+                className="shadow-md border border-zinc-200 rounded-sm"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadInvoicePdf(selectedBill, restaurant, branch, settings, {
+                    payments: billPayments,
+                    qrDataUrl: activeReceiptQrDataUrl,
+                  })
+                }
+                className="min-h-[38px] px-3.5 py-1.5 bg-white border border-zinc-300 rounded-lg text-xs font-medium text-zinc-800 hover:bg-zinc-50 inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="min-h-[38px] px-4 py-1.5 bg-zinc-900 text-white rounded-lg text-xs font-semibold hover:bg-zinc-800 inline-flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Print Receipt
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
+
+    {/* Dedicated Print-Only Thermal Receipt */}
+    {selectedBill && (
+      <div className="hidden print:flex print:justify-center print:w-full print:bg-white print:py-1">
+        <PrintableThermalReceipt
+          bill={selectedBill}
+          payments={billPayments}
+          restaurant={restaurant}
+          branch={branch}
+          settings={settings}
+          overrideQrDataUrl={activeReceiptQrDataUrl}
+        />
+      </div>
+    )}
+    </>
   );
 };

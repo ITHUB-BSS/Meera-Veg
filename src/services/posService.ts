@@ -30,7 +30,7 @@ import {
   RESTAURANT_ID,
   SUPER_ADMIN_EMAIL,
 } from '../types';
-import { getInvoicePdfBase64 } from '../utils/exportUtils';
+import { getInvoicePdfBase64WithQr } from '../utils/exportUtils';
 
 function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
@@ -1630,7 +1630,7 @@ export async function sendWhatsAppInvoiceForBill(params: {
     throw new Error('Customer mobile number is missing on this invoice.');
   }
 
-  const pdfBase64 = getInvoicePdfBase64(params.bill, null, null, params.settings);
+  const pdfBase64 = await getInvoicePdfBase64WithQr(params.bill, null, null, params.settings);
   const resp = await authedFetch('/api/whatsapp/send-invoice', {
     method: 'POST',
     body: JSON.stringify({
