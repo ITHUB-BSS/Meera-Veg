@@ -133,6 +133,18 @@ export function resolveApiUrl(url: string): string {
   return `${base}${url.startsWith('/') ? url : `/${url}`}`;
 }
 
+export class ApiResponseError extends Error {
+  status: number;
+  isBackendUnavailable: boolean;
+
+  constructor(message: string, status: number, isBackendUnavailable = false) {
+    super(message);
+    this.name = 'ApiResponseError';
+    this.status = status;
+    this.isBackendUnavailable = isBackendUnavailable;
+  }
+}
+
 export async function parseApiJson<T = Record<string, unknown>>(
   resp: Response,
   contextLabel = 'API request'
@@ -142,7 +154,7 @@ export async function parseApiJson<T = Record<string, unknown>>(
   const contentType = (resp.headers.get('content-type') || '').toLowerCase();
 
   if (resp.status === 413) {
-    throw new Error('The uploaded file is too large (max 10 MB PDF allowed).');
+    throw new ApiResponseError('The uploaded file is too large (max 10 MB PDF allowed).', 413);
   }
 
   if (
@@ -151,14 +163,22 @@ export async function parseApiJson<T = Record<string, unknown>>(
     trimmed.startsWith('<html') ||
     trimmed.startsWith('<')
   ) {
-    throw new Error(
-      `${contextLabel} could not reach the backend server (received an HTML page instead of JSON). If you deployed statically (e.g. Netlify), set VITE_API_BASE_URL to your running Node server URL or open the full-stack App URL — meanwhile, you can add or edit dishes directly in the Live Menu tab.`
+    throw new ApiResponseError(
+      `${contextLabel} could not reach the backend server (received an HTML page instead of JSON). If you deployed statically (e.g. Netlify), set VITE_API_BASE_URL to your running Node server URL or open the full-stack App URL.`,
+      resp.status || 404,
+      true
     );
   }
 
   if (!trimmed) {
     if (!resp.ok) {
-      throw new Error(`${contextLabel} failed with HTTP ${resp.status}.`);
+      throw new ApiResponseError(
+        resp.status === 404
+          ? `${contextLabel} endpoint was not found on this host (HTTP 404). This usually means you are on static hosting (e.g., Netlify) without the Node backend server.`
+          : `${contextLabel} failed with HTTP ${resp.status}.`,
+        resp.status,
+        resp.status === 404
+      );
     }
     return {} as T;
   }
@@ -166,10 +186,12 @@ export async function parseApiJson<T = Record<string, unknown>>(
   try {
     return JSON.parse(trimmed) as T;
   } catch {
-    throw new Error(
+    throw new ApiResponseError(
       resp.ok
         ? `${contextLabel} returned an unexpected non-JSON response.`
-        : `${contextLabel} failed (HTTP ${resp.status}).`
+        : `${contextLabel} failed (HTTP ${resp.status}).`,
+      resp.status,
+      resp.status === 404
     );
   }
 }

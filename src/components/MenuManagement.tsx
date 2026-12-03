@@ -25,7 +25,14 @@ import {
   formatInr,
   OFFICIAL_MENU_PDF_URL,
 } from '../types';
-import { authedFetch, logAuditEvent, parseApiJson, resolveApiUrl } from '../services/posService';
+import {
+  ApiResponseError,
+  authedFetch,
+  logAuditEvent,
+  parseApiJson,
+  resolveApiUrl,
+} from '../services/posService';
+import { extractMenuFromPdfBase64 } from '../utils/pdfMenuParser';
 
 interface MenuManagementProps {
   restaurantId: string;
@@ -188,6 +195,9 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({
           restaurantName: hotelLabel,
         }),
       });
+      if (resp.status === 404) {
+        throw new ApiResponseError('PDF Menu Import endpoint not found on this host.', 404, true);
+      }
       const data = await parseApiJson<{
         error?: string;
         retryable?: boolean;
@@ -223,6 +233,58 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({
         text: `Extracted ${mapped.length} dishes from ${sourceText}${modelNote}. Verify prices below before approving.`,
       });
     } catch (err) {
+      const isStaticOrUnreachable =
+        (err instanceof ApiResponseError && err.isBackendUnavailable) ||
+        err instanceof TypeError;
+
+      if (
+        isStaticOrUnreachable &&
+        reqPayload.sourceType === 'UPLOADED_PDF' &&
+        reqPayload.pdfBase64
+      ) {
+        try {
+          const localResult = await extractMenuFromPdfBase64(reqPayload.pdfBase64);
+          if (localResult.items.length > 0) {
+            const mappedLocal: ExtractedDraftItem[] = localResult.items.map((it, idx) => ({
+              tempId: `draft-local-${idx}-${Date.now()}`,
+              categoryName: it.categoryName || 'Menu',
+              name: it.name,
+              description: it.description || '',
+              price: Number(it.price || 0),
+              taxRate: 5,
+              variants: it.variants || [],
+              addons: it.addons || [],
+              needsReview: Boolean(it.needsReview) || Number(it.price || 0) <= 0,
+            }));
+            setDraftItems(mappedLocal);
+            setImportSource(reqPayload.fileName || 'Uploaded Menu PDF');
+            setStatusMsg({
+              type: 'success',
+              text: `Extracted ${mappedLocal.length} dishes directly from PDF text in browser across ${localResult.pageCount} page(s) (static hosting mode — no backend API needed). Verify categories and prices below before publishing.`,
+            });
+            return;
+          }
+
+          setStatusMsg({
+            type: 'error',
+            text:
+              localResult.totalTextItems === 0
+                ? 'This PDF appears to be a scanned image without selectable text. Scanned image PDFs require the AI backend server (server.ts), or you can add dishes manually in the Live Menu tab.'
+                : 'Read the PDF in browser, but no standard Dish + Price rows matched automatically. Try a text PDF with prices, use the full-stack App URL for AI extraction, or add dishes manually in Live Menu.',
+          });
+          return;
+        } catch (localErr) {
+          setStatusMsg({
+            type: 'error',
+            text:
+              localErr instanceof Error
+                ? `Could not parse PDF file in browser: ${localErr.message}`
+                : 'Could not parse PDF file.',
+          });
+          return;
+        }
+      }
+
       setStatusMsg({
         type: 'error',
         text: err instanceof Error ? err.message : 'PDF import error',
