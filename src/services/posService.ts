@@ -567,28 +567,9 @@ export async function ensureUserAndRole(
     }
 
     const roleSnap = await getDoc(roleRef);
-    if (roleSnap.exists() && roleSnap.data().isActive) {
-      const rData = roleSnap.data();
-      const resolvedRestaurantId = String(rData.restaurantId || fallbackRestaurantId);
-      const resolvedBranchId = String(rData.branchId || fallbackBranchId);
-      const roleVal = isSuperAdminEmail ? 'BSS_SUPER_ADMIN' : (rData.role as UserRole);
-      if (roleVal !== 'CUSTOMER' || !preferredTenant?.restaurantId) {
-        return {
-          role: roleVal,
-          restaurantId: resolvedRestaurantId,
-          branchId: resolvedBranchId,
-        };
-      }
-      // Customer scanning QR at another hotel switches active workspace to scanned hotel
-      return {
-        role: 'CUSTOMER',
-        restaurantId: fallbackRestaurantId,
-        branchId: fallbackBranchId,
-      };
-    }
 
-    // Check if an email invite exists in roles collection across ANY hotel tenant
-    if (user.email) {
+    // Check if an active email invite exists in roles collection across ANY hotel tenant
+    if (user.email && !isSuperAdminEmail) {
       const inviteQuery = query(
         collection(db, 'roles'),
         where('email', '==', user.email.toLowerCase())
@@ -597,10 +578,17 @@ export async function ensureUserAndRole(
       const matched = inviteSnap.docs.find((d) => d.data().isActive && d.id !== user.uid);
       if (matched) {
         const mData = matched.data();
-        const invitedRole = isSuperAdminEmail ? 'BSS_SUPER_ADMIN' : (mData.role as UserRole);
+        const invitedRole = mData.role as UserRole;
         const invitedRestaurantId = String(mData.restaurantId || fallbackRestaurantId);
         const invitedBranchId = String(mData.branchId || fallbackBranchId);
-        try {
+        const existingRoleData = roleSnap.exists() ? roleSnap.data() : null;
+        const alreadySynced =
+          Boolean(existingRoleData?.isActive) &&
+          existingRoleData?.role === invitedRole &&
+          existingRoleData?.restaurantId === invitedRestaurantId &&
+          existingRoleData?.branchId === invitedBranchId;
+
+        if (!alreadySynced) {
           if (roleSnap.exists()) {
             await updateDoc(roleRef, {
               uid: user.uid,
@@ -626,20 +614,44 @@ export async function ensureUserAndRole(
               createdBy: user.uid,
             });
           }
+        }
+
+        try {
           await updateDoc(userRef, {
             restaurantId: invitedRestaurantId,
             branchId: invitedBranchId,
             updatedAt: serverTimestamp(),
           });
         } catch {
-          // If UID-role creation is deferred, still return invited role for UI context
+          // Non-fatal profile tenant sync failure
         }
+
         return {
           role: invitedRole,
           restaurantId: invitedRestaurantId,
           branchId: invitedBranchId,
         };
       }
+    }
+
+    if (roleSnap.exists() && roleSnap.data().isActive) {
+      const rData = roleSnap.data();
+      const resolvedRestaurantId = String(rData.restaurantId || fallbackRestaurantId);
+      const resolvedBranchId = String(rData.branchId || fallbackBranchId);
+      const roleVal = isSuperAdminEmail ? 'BSS_SUPER_ADMIN' : (rData.role as UserRole);
+      if (roleVal !== 'CUSTOMER' || !preferredTenant?.restaurantId) {
+        return {
+          role: roleVal,
+          restaurantId: resolvedRestaurantId,
+          branchId: resolvedBranchId,
+        };
+      }
+      // Customer scanning QR at another hotel switches active workspace to scanned hotel
+      return {
+        role: 'CUSTOMER',
+        restaurantId: fallbackRestaurantId,
+        branchId: fallbackBranchId,
+      };
     }
 
     if (isSuperAdminEmail) {
@@ -1454,6 +1466,10 @@ export async function placeTableOrder(params: {
   try {
     const batch = writeBatch(db);
 
+    const cleanCustomerName = (params.customerName || 'Walk-in Guest').trim().slice(0, 120) || 'Walk-in Guest';
+    const rawMobile = (params.customerMobile || '').trim().slice(0, 15);
+    const cleanCustomerMobile = rawMobile.length >= 10 ? rawMobile : '9999999999';
+
     if (!sessionId) {
       sessionId = makeId('SES');
       batch.set(doc(db, 'tableSessions', sessionId), {
@@ -1464,9 +1480,9 @@ export async function placeTableOrder(params: {
         tableNumber: table.tableNumber,
         qrToken: table.qrToken,
         customerUid: user.uid,
-        customerName: params.customerName,
-        customerMobile: params.customerMobile,
-        customerEmail: params.customerEmail,
+        customerName: cleanCustomerName,
+        customerMobile: cleanCustomerMobile,
+        customerEmail: (params.customerEmail || '').trim().slice(0, 160),
         whatsappConsent: params.whatsappConsent,
         participantUids: [user.uid],
         totalAmount: subtotal,
@@ -1501,8 +1517,8 @@ export async function placeTableOrder(params: {
       tableNumber: table.tableNumber,
       sessionId,
       customerUid: user.uid,
-      customerName: params.customerName,
-      customerMobile: params.customerMobile,
+      customerName: cleanCustomerName,
+      customerMobile: rawMobile,
       itemsSummary: items,
       itemCount,
       subtotal,
@@ -1788,7 +1804,7 @@ export async function generateBillForSession(params: {
         : 'UNPAID';
 
   const billPayload = {
-    invoiceNumber,
+    invoiceNumber: String(invoiceNumber).slice(0, 40),
     restaurantId: targetRestaurantId,
     branchId: targetBranchId,
     environment: params.environment,
@@ -1796,23 +1812,25 @@ export async function generateBillForSession(params: {
     tableId: params.table.id,
     tableNumber: params.table.tableNumber,
     customerUid: sesData?.customerUid || activeOrders[0].customerUid,
-    customerName: sesData?.customerName || activeOrders[0].customerName,
-    customerMobile: sesData?.customerMobile || activeOrders[0].customerMobile || '',
+    customerName: String(sesData?.customerName || activeOrders[0].customerName || 'Guest').slice(0, 120),
+    customerMobile: String(sesData?.customerMobile || activeOrders[0].customerMobile || '').slice(0, 15),
     orderIds,
     lineItems,
     subtotal: Number(subtotal.toFixed(2)),
     discountAmount: Number(discountAmount.toFixed(2)),
-    discountReason: params.discountReason || '',
+    discountReason: String(params.discountReason || '').slice(0, 140),
     gstAmount,
     gstRate,
     serviceChargeAmount,
-    loyaltyPointsRedeemed: effectivePointsRedeemed,
+    loyaltyPointsRedeemed: Math.max(0, Math.floor(effectivePointsRedeemed)),
     loyaltyDiscountAmount: Number(loyaltyDiscountAmount.toFixed(2)),
     totalPayable,
     verifiedPaidAmount: existingVerifiedPaid,
     refundedAmount: existingRefunded,
     outstandingBalance,
-    loyaltyPointsCredited: existingBillSnap?.exists() ? Number(existingBillSnap.data().loyaltyPointsCredited || 0) : 0,
+    loyaltyPointsCredited: existingBillSnap?.exists()
+      ? Math.max(0, Math.floor(Number(existingBillSnap.data().loyaltyPointsCredited || 0)))
+      : 0,
     loyaltyCredited: existingBillSnap?.exists() ? Boolean(existingBillSnap.data().loyaltyCredited) : false,
     whatsappSent: existingBillSnap?.exists() ? Boolean(existingBillSnap.data().whatsappSent) : false,
     status,
@@ -1887,9 +1905,11 @@ export async function recordAndReconcilePayment(params: {
 
       const loyaltyRef = doc(db, 'loyaltyAccounts', custDocId);
       const custRef = doc(db, 'customers', custDocId);
+      const sessionRef = bill.sessionId ? doc(db, 'tableSessions', bill.sessionId) : null;
       const tableRef = bill.tableId ? doc(db, 'tables', bill.tableId) : null;
       const loyaltySnap = await tx.get(loyaltyRef);
       const custSnap = await tx.get(custRef);
+      const sessionSnap = sessionRef ? await tx.get(sessionRef) : null;
       const tableSnap = tableRef ? await tx.get(tableRef) : null;
 
       const isVerified = params.status === 'VERIFIED';
@@ -1903,19 +1923,19 @@ export async function recordAndReconcilePayment(params: {
         branchId: targetBranchId,
         environment: params.environment,
         billId: params.billId,
-        invoiceNumber: bill.invoiceNumber,
-        sessionId: bill.sessionId,
-        customerUid: bill.customerUid,
+        invoiceNumber: String(bill.invoiceNumber || 'INV').slice(0, 40),
+        sessionId: bill.sessionId || '',
+        customerUid: bill.customerUid || '',
         method: params.method,
         amount: Number(params.amount.toFixed(2)),
         amountReceived: Number((params.amountReceived ?? params.amount).toFixed(2)),
         changeReturned,
-        razorpayOrderId: params.razorpayOrderId || '',
-        razorpayPaymentId: params.razorpayPaymentId || '',
-        upiId: params.upiId || '',
-        utrNumber: params.utrNumber || '',
+        razorpayOrderId: (params.razorpayOrderId || '').slice(0, 100),
+        razorpayPaymentId: (params.razorpayPaymentId || '').slice(0, 100),
+        upiId: (params.upiId || '').slice(0, 100),
+        utrNumber: (params.utrNumber || '').slice(0, 80),
         cashierUid: params.actor.uid,
-        cashierName: params.actor.displayName || params.actor.email || 'Cashier',
+        cashierName: (params.actor.displayName || params.actor.email || 'Cashier').slice(0, 120),
         verifiedByUid: isVerified ? params.actor.uid : '',
         status: params.status,
         createdAt: serverTimestamp(),
@@ -1940,12 +1960,12 @@ export async function recordAndReconcilePayment(params: {
 
       if (settled && !loyaltyCreditedFlag) {
         const eligibleValue = Math.max(0, bill.subtotal - bill.discountAmount - bill.loyaltyDiscountAmount);
-        pointsCredited = Math.floor((eligibleValue / 100) * Number(params.settings.loyaltyEarnPer100 || 5));
-        const redeemedPts = Number(bill.loyaltyPointsRedeemed || 0);
+        pointsCredited = Math.max(0, Math.floor((eligibleValue / 100) * Number(params.settings.loyaltyEarnPer100 || 5)));
+        const redeemedPts = Math.max(0, Math.floor(Number(bill.loyaltyPointsRedeemed || 0)));
 
-        const prevPoints = loyaltySnap.exists() ? Number(loyaltySnap.data().currentPoints || 0) : 0;
-        const prevEarned = loyaltySnap.exists() ? Number(loyaltySnap.data().pointsEarned || 0) : 0;
-        const prevRedeemed = loyaltySnap.exists() ? Number(loyaltySnap.data().pointsRedeemed || 0) : 0;
+        const prevPoints = loyaltySnap.exists() ? Math.max(0, Math.floor(Number(loyaltySnap.data().currentPoints || 0))) : 0;
+        const prevEarned = loyaltySnap.exists() ? Math.max(0, Math.floor(Number(loyaltySnap.data().pointsEarned || 0))) : 0;
+        const prevRedeemed = loyaltySnap.exists() ? Math.max(0, Math.floor(Number(loyaltySnap.data().pointsRedeemed || 0))) : 0;
 
         const nextBalance = Math.max(0, prevPoints - redeemedPts + pointsCredited);
 
@@ -1961,8 +1981,8 @@ export async function recordAndReconcilePayment(params: {
             restaurantId: targetRestaurantId,
             branchId: targetBranchId,
             customerUid: bill.customerUid,
-            customerName: bill.customerName,
-            customerMobile: bill.customerMobile || '',
+            customerName: String(bill.customerName || 'Guest').slice(0, 120),
+            customerMobile: String(bill.customerMobile || '').slice(0, 15),
             currentPoints: nextBalance,
             pointsEarned: pointsCredited,
             pointsRedeemed: redeemedPts,
@@ -1976,8 +1996,8 @@ export async function recordAndReconcilePayment(params: {
         if (custSnap.exists()) {
           tx.update(custRef, {
             currentPoints: nextBalance,
-            totalSpend: Number(custSnap.data().totalSpend || 0) + bill.totalPayable,
-            totalVisits: Number(custSnap.data().totalVisits || 0) + 1,
+            totalSpend: Number((Number(custSnap.data().totalSpend || 0) + Number(bill.totalPayable || 0)).toFixed(2)),
+            totalVisits: Math.max(0, Math.floor(Number(custSnap.data().totalVisits || 0))) + 1,
             lastVisitAt: new Date().toISOString(),
             updatedAt: serverTimestamp(),
           });
@@ -1994,7 +2014,7 @@ export async function recordAndReconcilePayment(params: {
             type: 'EARN',
             points: pointsCredited,
             rupeeValue: Number((pointsCredited * Number(params.settings.loyaltyPointValueInr || 0.5)).toFixed(2)),
-            note: `Earned on full settlement of ${bill.invoiceNumber}`,
+            note: `Earned on full settlement of ${bill.invoiceNumber}`.slice(0, 200),
             status: 'COMPLETED',
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -2012,8 +2032,8 @@ export async function recordAndReconcilePayment(params: {
             billId: params.billId,
             type: 'REDEEM',
             points: -redeemedPts,
-            rupeeValue: bill.loyaltyDiscountAmount,
-            note: `Redeemed on ${bill.invoiceNumber}`,
+            rupeeValue: Number(bill.loyaltyDiscountAmount || 0),
+            note: `Redeemed on ${bill.invoiceNumber}`.slice(0, 200),
             status: 'COMPLETED',
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -2028,13 +2048,15 @@ export async function recordAndReconcilePayment(params: {
         verifiedPaidAmount: newVerifiedPaid,
         outstandingBalance: newOutstanding,
         status: newBillStatus,
-        loyaltyPointsCredited: loyaltyCreditedFlag ? (bill.loyaltyPointsCredited || pointsCredited) : 0,
+        loyaltyPointsCredited: loyaltyCreditedFlag
+          ? Math.max(0, Math.floor(Number(bill.loyaltyPointsCredited || pointsCredited)))
+          : 0,
         loyaltyCredited: loyaltyCreditedFlag,
         updatedAt: serverTimestamp(),
       });
 
-      if (settled && bill.sessionId) {
-        tx.update(doc(db, 'tableSessions', bill.sessionId), {
+      if (settled && sessionRef && sessionSnap?.exists()) {
+        tx.update(sessionRef, {
           status: 'SETTLED',
           updatedAt: serverTimestamp(),
         });
@@ -2103,8 +2125,12 @@ export async function verifyAwaitingUpiPayment(params: {
       const custDocId = getTenantCustomerDocId(targetRestaurantId, bill.customerUid);
 
       const loyaltyRef = doc(db, 'loyaltyAccounts', custDocId);
+      const custRef = doc(db, 'customers', custDocId);
+      const sessionRef = bill.sessionId ? doc(db, 'tableSessions', bill.sessionId) : null;
       const tableRef = bill.tableId ? doc(db, 'tables', bill.tableId) : null;
       const loyaltySnap = await tx.get(loyaltyRef);
+      const custSnap = await tx.get(custRef);
+      const sessionSnap = sessionRef ? await tx.get(sessionRef) : null;
       const tableSnap = tableRef ? await tx.get(tableRef) : null;
 
       tx.update(paymentRef, {
@@ -2122,14 +2148,42 @@ export async function verifyAwaitingUpiPayment(params: {
 
       if (settled && !loyaltyCreditedFlag) {
         const eligibleValue = Math.max(0, bill.subtotal - bill.discountAmount - bill.loyaltyDiscountAmount);
-        pointsCredited = Math.floor((eligibleValue / 100) * Number(params.settings.loyaltyEarnPer100 || 5));
-        const prevPoints = loyaltySnap.exists() ? Number(loyaltySnap.data().currentPoints || 0) : 0;
-        const prevEarned = loyaltySnap.exists() ? Number(loyaltySnap.data().pointsEarned || 0) : 0;
+        pointsCredited = Math.max(0, Math.floor((eligibleValue / 100) * Number(params.settings.loyaltyEarnPer100 || 5)));
+        const redeemedPts = Math.max(0, Math.floor(Number(bill.loyaltyPointsRedeemed || 0)));
+        const prevPoints = loyaltySnap.exists() ? Math.max(0, Math.floor(Number(loyaltySnap.data().currentPoints || 0))) : 0;
+        const prevEarned = loyaltySnap.exists() ? Math.max(0, Math.floor(Number(loyaltySnap.data().pointsEarned || 0))) : 0;
+        const prevRedeemed = loyaltySnap.exists() ? Math.max(0, Math.floor(Number(loyaltySnap.data().pointsRedeemed || 0))) : 0;
+        const nextBalance = Math.max(0, prevPoints - redeemedPts + pointsCredited);
 
         if (loyaltySnap.exists()) {
           tx.update(loyaltyRef, {
-            currentPoints: prevPoints + pointsCredited,
+            currentPoints: nextBalance,
             pointsEarned: prevEarned + pointsCredited,
+            pointsRedeemed: prevRedeemed + redeemedPts,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(loyaltyRef, {
+            restaurantId: targetRestaurantId,
+            branchId: targetBranchId,
+            customerUid: bill.customerUid,
+            customerName: String(bill.customerName || 'Guest').slice(0, 120),
+            customerMobile: String(bill.customerMobile || '').slice(0, 15),
+            currentPoints: nextBalance,
+            pointsEarned: pointsCredited,
+            pointsRedeemed: redeemedPts,
+            status: 'ACTIVE',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            createdBy: params.actor.uid,
+          });
+        }
+        if (custSnap.exists()) {
+          tx.update(custRef, {
+            currentPoints: nextBalance,
+            totalSpend: Number((Number(custSnap.data().totalSpend || 0) + Number(bill.totalPayable || 0)).toFixed(2)),
+            totalVisits: Math.max(0, Math.floor(Number(custSnap.data().totalVisits || 0))) + 1,
+            lastVisitAt: new Date().toISOString(),
             updatedAt: serverTimestamp(),
           });
         }
@@ -2143,7 +2197,24 @@ export async function verifyAwaitingUpiPayment(params: {
             type: 'EARN',
             points: pointsCredited,
             rupeeValue: Number((pointsCredited * Number(params.settings.loyaltyPointValueInr || 0.5)).toFixed(2)),
-            note: `Earned on UPI verification of ${bill.invoiceNumber}`,
+            note: `Earned on UPI verification of ${bill.invoiceNumber}`.slice(0, 200),
+            status: 'COMPLETED',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            createdBy: params.actor.uid,
+          });
+        }
+        if (redeemedPts > 0) {
+          tx.set(doc(db, 'loyaltyTransactions', makeId('LTX')), {
+            restaurantId: targetRestaurantId,
+            branchId: targetBranchId,
+            environment: params.environment,
+            customerUid: bill.customerUid,
+            billId: params.billId,
+            type: 'REDEEM',
+            points: -redeemedPts,
+            rupeeValue: Number(bill.loyaltyDiscountAmount || 0),
+            note: `Redeemed on ${bill.invoiceNumber}`.slice(0, 200),
             status: 'COMPLETED',
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -2157,13 +2228,15 @@ export async function verifyAwaitingUpiPayment(params: {
         verifiedPaidAmount: newVerifiedPaid,
         outstandingBalance: newOutstanding,
         status: settled ? 'PAID' : 'PARTIALLY_PAID',
-        loyaltyPointsCredited: loyaltyCreditedFlag ? (bill.loyaltyPointsCredited || pointsCredited) : 0,
+        loyaltyPointsCredited: loyaltyCreditedFlag
+          ? Math.max(0, Math.floor(Number(bill.loyaltyPointsCredited || pointsCredited)))
+          : 0,
         loyaltyCredited: loyaltyCreditedFlag,
         updatedAt: serverTimestamp(),
       });
 
-      if (settled && bill.sessionId) {
-        tx.update(doc(db, 'tableSessions', bill.sessionId), {
+      if (settled && sessionRef && sessionSnap?.exists()) {
+        tx.update(sessionRef, {
           status: 'SETTLED',
           updatedAt: serverTimestamp(),
         });

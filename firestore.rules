@@ -54,6 +54,28 @@ service cloud.firestore {
       return getUserRoleDoc().isActive == true;
     }
 
+    function hasVerifiedEmail() {
+      return isVerifiedUser() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0;
+    }
+
+    function getInviteRoleDocId() {
+      return 'invite-' + request.auth.token.email.lower().replace('[^a-z0-9]', '-');
+    }
+
+    function hasActiveInviteDoc() {
+      return hasVerifiedEmail() &&
+        exists(/databases/$(database)/documents/roles/$(getInviteRoleDocId())) &&
+        get(/databases/$(database)/documents/roles/$(getInviteRoleDocId())).data.isActive == true &&
+        get(/databases/$(database)/documents/roles/$(getInviteRoleDocId())).data.status == 'ACTIVE';
+    }
+
+    function getInviteRoleDoc() {
+      return get(/databases/$(database)/documents/roles/$(getInviteRoleDocId())).data;
+    }
+
     function isSuperAdmin() {
       return isVerifiedUser() && (
         request.auth.token.email == 'businesssoftsolutions@gmail.com' ||
@@ -64,31 +86,42 @@ service cloud.firestore {
     function isOwnerOf(restaurantId) {
       return isVerifiedUser() && (
         (hasValidRoleDoc() && isRoleActive() && getUserRoleDoc().role == 'OWNER' && getUserRoleDoc().restaurantId == restaurantId) ||
+        (hasActiveInviteDoc() && getInviteRoleDoc().role == 'OWNER' && getInviteRoleDoc().restaurantId == restaurantId) ||
         (exists(/databases/$(database)/documents/restaurants/$(restaurantId)) &&
          get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerUid == request.auth.uid)
       );
     }
 
     function isManagerOf(restaurantId) {
-      return isVerifiedUser() && hasValidRoleDoc() && isRoleActive() &&
-        getUserRoleDoc().role == 'MANAGER' &&
-        getUserRoleDoc().restaurantId == restaurantId;
+      return isVerifiedUser() && (
+        (hasValidRoleDoc() && isRoleActive() && getUserRoleDoc().role == 'MANAGER' && getUserRoleDoc().restaurantId == restaurantId) ||
+        (hasActiveInviteDoc() && getInviteRoleDoc().role == 'MANAGER' && getInviteRoleDoc().restaurantId == restaurantId)
+      );
     }
 
     function isCashierOf(restaurantId) {
-      return isVerifiedUser() && hasValidRoleDoc() && isRoleActive() &&
-        getUserRoleDoc().role == 'CASHIER' &&
-        getUserRoleDoc().restaurantId == restaurantId;
+      return isVerifiedUser() && (
+        (hasValidRoleDoc() && isRoleActive() && getUserRoleDoc().role == 'CASHIER' && getUserRoleDoc().restaurantId == restaurantId) ||
+        (hasActiveInviteDoc() && getInviteRoleDoc().role == 'CASHIER' && getInviteRoleDoc().restaurantId == restaurantId)
+      );
     }
 
     function isKitchenOf(restaurantId) {
-      return isVerifiedUser() && hasValidRoleDoc() && isRoleActive() &&
-        getUserRoleDoc().role == 'KITCHEN' &&
-        getUserRoleDoc().restaurantId == restaurantId;
+      return isVerifiedUser() && (
+        (hasValidRoleDoc() && isRoleActive() && getUserRoleDoc().role == 'KITCHEN' && getUserRoleDoc().restaurantId == restaurantId) ||
+        (hasActiveInviteDoc() && getInviteRoleDoc().role == 'KITCHEN' && getInviteRoleDoc().restaurantId == restaurantId)
+      );
     }
 
     function isFrontOfficeOf(restaurantId) {
       return isOwnerOf(restaurantId) || isManagerOf(restaurantId) || isCashierOf(restaurantId);
+    }
+
+    function isFrontOfficeRoleUser() {
+      return isVerifiedUser() && (
+        (hasValidRoleDoc() && isRoleActive() && getUserRoleDoc().role in ['OWNER', 'MANAGER', 'CASHIER']) ||
+        (hasActiveInviteDoc() && getInviteRoleDoc().role in ['OWNER', 'MANAGER', 'CASHIER'])
+      );
     }
 
     function isStaffOf(restaurantId) {
@@ -759,30 +792,32 @@ service cloud.firestore {
     match /roles/{roleId} {
       allow get: if isVerifiedUser() && isValidId(roleId) && (
         request.auth.uid == roleId ||
-        existing().email == request.auth.token.email ||
-        existing().email == request.auth.token.email.lower() ||
-        isOwnerOf(existing().restaurantId) ||
-        isSuperAdmin()
+        (hasVerifiedEmail() && roleId == getInviteRoleDocId()) ||
+        (resource != null && (
+          (hasVerifiedEmail() && (existing().email == request.auth.token.email || existing().email == request.auth.token.email.lower())) ||
+          isOwnerOf(existing().restaurantId) ||
+          isSuperAdmin()
+        ))
       );
       allow list: if isVerifiedUser() && (
         isSuperAdmin() ||
         isOwnerOf(existing().restaurantId) ||
-        existing().email == request.auth.token.email ||
-        existing().email == request.auth.token.email.lower()
+        (hasVerifiedEmail() && (existing().email == request.auth.token.email || existing().email == request.auth.token.email.lower()))
       );
       allow create: if isVerifiedUser() && isValidId(roleId) && isValidRoleAssignment(incoming()) && isValidCreateTimestamps(incoming())
         && (
           isSuperAdmin() ||
           (isOwnerOf(incoming().restaurantId) && incoming().role != 'BSS_SUPER_ADMIN') ||
-          (roleId == request.auth.uid && incoming().role == 'CUSTOMER' && incoming().email == request.auth.token.email) ||
-          (roleId == request.auth.uid && incoming().role == 'OWNER' && incoming().email == request.auth.token.email && isFutureRestaurantOwner(incoming().restaurantId)) ||
+          (roleId == request.auth.uid && incoming().role == 'CUSTOMER' && hasVerifiedEmail() && (incoming().email == request.auth.token.email || incoming().email == request.auth.token.email.lower())) ||
+          (roleId == request.auth.uid && incoming().role == 'OWNER' && hasVerifiedEmail() && (incoming().email == request.auth.token.email || incoming().email == request.auth.token.email.lower()) && isFutureRestaurantOwner(incoming().restaurantId)) ||
           (roleId == request.auth.uid &&
+           hasVerifiedEmail() &&
            incoming().email == request.auth.token.email.lower() &&
-           exists(/databases/$(database)/documents/roles/$('invite-' + request.auth.token.email.lower().replace('[^a-z0-9]', '-'))) &&
-           get(/databases/$(database)/documents/roles/$('invite-' + request.auth.token.email.lower().replace('[^a-z0-9]', '-'))).data.isActive == true &&
+           hasActiveInviteDoc() &&
            incoming().role != 'BSS_SUPER_ADMIN' &&
-           incoming().role == get(/databases/$(database)/documents/roles/$('invite-' + request.auth.token.email.lower().replace('[^a-z0-9]', '-'))).data.role &&
-           incoming().restaurantId == get(/databases/$(database)/documents/roles/$('invite-' + request.auth.token.email.lower().replace('[^a-z0-9]', '-'))).data.restaurantId)
+           incoming().role == getInviteRoleDoc().role &&
+           incoming().restaurantId == getInviteRoleDoc().restaurantId &&
+           incoming().branchId == getInviteRoleDoc().branchId)
         );
       allow update: if isVerifiedUser() && isValidId(roleId) && isValidRoleAssignment(incoming()) && isValidUpdateTimestamps(incoming())
         && (
@@ -790,13 +825,14 @@ service cloud.firestore {
           (isOwnerOf(existing().restaurantId) && incoming().restaurantId == existing().restaurantId && incoming().role != 'BSS_SUPER_ADMIN') ||
           (roleId == request.auth.uid && existing().role == 'CUSTOMER' && incoming().role == 'OWNER' && incoming().email == existing().email && isFutureRestaurantOwner(incoming().restaurantId)) ||
           (roleId == request.auth.uid &&
-           existing().role == 'CUSTOMER' &&
+           existing().role != 'BSS_SUPER_ADMIN' &&
+           hasVerifiedEmail() &&
            incoming().email == request.auth.token.email.lower() &&
-           exists(/databases/$(database)/documents/roles/$('invite-' + request.auth.token.email.lower().replace('[^a-z0-9]', '-'))) &&
-           get(/databases/$(database)/documents/roles/$('invite-' + request.auth.token.email.lower().replace('[^a-z0-9]', '-'))).data.isActive == true &&
+           hasActiveInviteDoc() &&
            incoming().role != 'BSS_SUPER_ADMIN' &&
-           incoming().role == get(/databases/$(database)/documents/roles/$('invite-' + request.auth.token.email.lower().replace('[^a-z0-9]', '-'))).data.role &&
-           incoming().restaurantId == get(/databases/$(database)/documents/roles/$('invite-' + request.auth.token.email.lower().replace('[^a-z0-9]', '-'))).data.restaurantId)
+           incoming().role == getInviteRoleDoc().role &&
+           incoming().restaurantId == getInviteRoleDoc().restaurantId &&
+           incoming().branchId == getInviteRoleDoc().branchId)
         );
       allow delete: if isVerifiedUser() && isValidId(roleId) && (isSuperAdmin() || isOwnerOf(existing().restaurantId));
     }
@@ -820,11 +856,14 @@ service cloud.firestore {
 
     match /tableSessions/{sessionId} {
       allow get: if isVerifiedUser() && isValidId(sessionId) && (
-        existing().customerUid == request.auth.uid ||
-        ('participantUids' in existing() && request.auth.uid in existing().participantUids) ||
-        isFrontOfficeOf(existing().restaurantId) ||
-        isKitchenOf(existing().restaurantId) ||
-        hasSupportAccess(existing().restaurantId)
+        (resource == null && (isFrontOfficeRoleUser() || isSuperAdmin())) ||
+        (resource != null && (
+          existing().customerUid == request.auth.uid ||
+          ('participantUids' in existing() && request.auth.uid in existing().participantUids) ||
+          isFrontOfficeOf(existing().restaurantId) ||
+          isKitchenOf(existing().restaurantId) ||
+          hasSupportAccess(existing().restaurantId)
+        ))
       );
       allow list: if isVerifiedUser() && (
         existing().customerUid == request.auth.uid ||
@@ -856,9 +895,17 @@ service cloud.firestore {
 
     match /customers/{customerId} {
       allow get: if isVerifiedUser() && isValidId(customerId) && (
-        existing().uid == request.auth.uid ||
-        isFrontOfficeOf(existing().restaurantId) ||
-        hasSupportAccess(existing().restaurantId)
+        (resource == null && (
+          customerId == request.auth.uid ||
+          customerId.matches('^[a-zA-Z0-9_\\-]+__' + request.auth.uid + '$') ||
+          isFrontOfficeRoleUser() ||
+          isSuperAdmin()
+        )) ||
+        (resource != null && (
+          existing().uid == request.auth.uid ||
+          isFrontOfficeOf(existing().restaurantId) ||
+          hasSupportAccess(existing().restaurantId)
+        ))
       );
       allow list: if isVerifiedUser() && (
         existing().uid == request.auth.uid ||
@@ -910,9 +957,12 @@ service cloud.firestore {
 
     match /orders/{orderId} {
       allow get: if isVerifiedUser() && isValidId(orderId) && (
-        existing().customerUid == request.auth.uid ||
-        isStaffOf(existing().restaurantId) ||
-        hasSupportAccess(existing().restaurantId)
+        (resource == null && (isFrontOfficeRoleUser() || isSuperAdmin())) ||
+        (resource != null && (
+          existing().customerUid == request.auth.uid ||
+          isStaffOf(existing().restaurantId) ||
+          hasSupportAccess(existing().restaurantId)
+        ))
       );
       allow list: if isVerifiedUser() && (
         existing().customerUid == request.auth.uid ||
@@ -967,9 +1017,12 @@ service cloud.firestore {
 
     match /bills/{billId} {
       allow get: if isVerifiedUser() && isValidId(billId) && (
-        existing().customerUid == request.auth.uid ||
-        isFrontOfficeOf(existing().restaurantId) ||
-        hasSupportAccess(existing().restaurantId)
+        (resource == null && (isFrontOfficeRoleUser() || isSuperAdmin())) ||
+        (resource != null && (
+          existing().customerUid == request.auth.uid ||
+          isFrontOfficeOf(existing().restaurantId) ||
+          hasSupportAccess(existing().restaurantId)
+        ))
       );
       allow list: if isVerifiedUser() && (
         existing().customerUid == request.auth.uid ||
@@ -985,9 +1038,12 @@ service cloud.firestore {
 
     match /payments/{paymentId} {
       allow get: if isVerifiedUser() && isValidId(paymentId) && (
-        existing().customerUid == request.auth.uid ||
-        isFrontOfficeOf(existing().restaurantId) ||
-        hasSupportAccess(existing().restaurantId)
+        (resource == null && (isFrontOfficeRoleUser() || isSuperAdmin())) ||
+        (resource != null && (
+          existing().customerUid == request.auth.uid ||
+          isFrontOfficeOf(existing().restaurantId) ||
+          hasSupportAccess(existing().restaurantId)
+        ))
       );
       allow list: if isVerifiedUser() && (
         existing().customerUid == request.auth.uid ||
@@ -1024,7 +1080,18 @@ service cloud.firestore {
     }
 
     match /loyaltyAccounts/{accountId} {
-      allow get: if isVerifiedUser() && isValidId(accountId) && (existing().customerUid == request.auth.uid || isFrontOfficeOf(existing().restaurantId));
+      allow get: if isVerifiedUser() && isValidId(accountId) && (
+        (resource == null && (
+          accountId == request.auth.uid ||
+          accountId.matches('^[a-zA-Z0-9_\\-]+__' + request.auth.uid + '$') ||
+          isFrontOfficeRoleUser() ||
+          isSuperAdmin()
+        )) ||
+        (resource != null && (
+          existing().customerUid == request.auth.uid ||
+          isFrontOfficeOf(existing().restaurantId)
+        ))
+      );
       allow list: if isVerifiedUser() && (existing().customerUid == request.auth.uid || isFrontOfficeOf(existing().restaurantId));
       allow create: if isVerifiedUser() && isValidId(accountId) && isValidLoyaltyAccount(incoming()) && isValidCreateTimestamps(incoming())
         && (
@@ -1138,9 +1205,12 @@ service cloud.firestore {
 
     match /subscriptions/{subscriptionId} {
       allow get: if isVerifiedUser() && isValidId(subscriptionId) && (
-        isSuperAdmin() ||
-        isOwnerOf(existing().restaurantId) ||
-        isManagerOf(existing().restaurantId)
+        (resource == null && (isSuperAdmin() || isOwnerOf(subscriptionId) || isManagerOf(subscriptionId))) ||
+        (resource != null && (
+          isSuperAdmin() ||
+          isOwnerOf(existing().restaurantId) ||
+          isManagerOf(existing().restaurantId)
+        ))
       );
       allow list: if isVerifiedUser() && (
         isSuperAdmin() ||
