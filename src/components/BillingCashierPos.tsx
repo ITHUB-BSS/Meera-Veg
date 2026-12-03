@@ -49,6 +49,7 @@ import {
   closeTableSessionAfterSettlement,
   generateBillForSession,
   logAuditEvent,
+  parseApiJson,
   processAuthorizedRefund,
   recordAndReconcilePayment,
   resolveTableServiceRequest,
@@ -479,7 +480,11 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
           restaurantName: restaurant?.name || settings.merchantDisplayName || PLATFORM_NAME,
         }),
       });
-      const orderData = await orderResp.json();
+      const orderData = await parseApiJson<{
+        error?: string;
+        isSimulatedTest?: boolean;
+        razorpayOrderId?: string;
+      }>(orderResp, 'Razorpay Order');
       if (!orderResp.ok) throw new Error(orderData.error || 'Could not create Razorpay order.');
 
       // Generate dynamic QR if requested or verify checkout
@@ -494,7 +499,11 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
             environment,
           }),
         });
-        const verifyData = await verifyResp.json();
+        const verifyData = await parseApiJson<{
+          status?: string;
+          razorpayPaymentId?: string;
+          error?: string;
+        }>(verifyResp, 'Razorpay Verification');
         const mappedStatus =
           verifyData.status === 'VERIFIED'
             ? 'VERIFIED'
@@ -533,7 +542,10 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
             restaurantName: restaurant?.name || settings.merchantDisplayName || PLATFORM_NAME,
           }),
         });
-        const qrData = await qrResp.json();
+        const qrData = await parseApiJson<{ upiPayload?: string; imageUrl?: string; error?: string }>(
+          qrResp,
+          'Razorpay QR'
+        );
         if (qrData.upiPayload) {
           const url = await QRCode.toDataURL(qrData.upiPayload, { width: 200 });
           setRzpQrDataUrl(url);
@@ -568,7 +580,12 @@ export const BillingCashierPos: React.FC<BillingCashierPosProps> = ({
           restaurantName: restaurant?.name || settings?.merchantDisplayName || PLATFORM_NAME,
         }),
       });
-      const data = await resp.json();
+      const data = await parseApiJson<{
+        upiPayload?: string;
+        imageUrl?: string;
+        qrId?: string;
+        error?: string;
+      }>(resp, 'Razorpay QR');
       if (!resp.ok) throw new Error(data.error || 'QR generation failed');
       if (data.upiPayload) {
         setRzpQrDataUrl(await QRCode.toDataURL(data.upiPayload, { width: 200, margin: 1 }));

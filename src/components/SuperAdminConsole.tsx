@@ -42,8 +42,10 @@ import {
   approveSubscriptionPaymentInvoice,
   DEFAULT_SUBSCRIPTION_PLANS,
   ensureDefaultSubscriptionPlans,
+  parseApiJson,
   recordSubscriptionPayment,
   rejectSubscriptionPaymentInvoice,
+  resolveApiUrl,
   updateTenantSubscription,
   upsertPlatformBilling,
   upsertSubscriptionPlan,
@@ -105,8 +107,8 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({
   const [editingPlan, setEditingPlan] = useState<SubscriptionPlanDoc | null>(null);
 
   useEffect(() => {
-    void fetch('/api/health')
-      .then((r) => r.json())
+    void fetch(resolveApiUrl('/api/health'))
+      .then((r) => parseApiJson<typeof health>(r, 'Health Check'))
       .then(setHealth)
       .catch(() => {});
 

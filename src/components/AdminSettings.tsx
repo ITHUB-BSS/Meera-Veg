@@ -30,7 +30,7 @@ import {
   getTenantSettingsDocId,
   PLATFORM_NAME,
 } from '../types';
-import { authedFetch, logAuditEvent, syncPublicBranding } from '../services/posService';
+import { authedFetch, logAuditEvent, parseApiJson, resolveApiUrl, syncPublicBranding } from '../services/posService';
 
 interface AdminSettingsProps {
   restaurantId: string;
@@ -171,8 +171,13 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       (err) => handleFirestoreError(err, OperationType.LIST, 'roles')
     );
 
-    void fetch('/api/health')
-      .then((r) => r.json())
+    void fetch(resolveApiUrl('/api/health'))
+      .then((r) =>
+        parseApiJson<{
+          razorpay?: { configured?: boolean; mode?: string };
+          whatsapp?: { configured?: boolean };
+        }>(r, 'Health Check')
+      )
       .then((d) =>
         setServerHealth({
           razorpayConfigured: d?.razorpay?.configured,
@@ -371,9 +376,21 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   }
 
   async function testWhatsAppConnection() {
-    const resp = await authedFetch('/api/whatsapp/test-connection', { method: 'POST' });
-    const data = await resp.json();
-    setMsg(data.connected ? `WhatsApp API connected: ${data.phoneInfo?.display_phone_number}` : `WhatsApp check: ${data.error}`);
+    try {
+      const resp = await authedFetch('/api/whatsapp/test-connection', { method: 'POST' });
+      const data = await parseApiJson<{
+        connected?: boolean;
+        phoneInfo?: { display_phone_number?: string };
+        error?: string;
+      }>(resp, 'WhatsApp API Check');
+      setMsg(
+        data.connected
+          ? `WhatsApp API connected: ${data.phoneInfo?.display_phone_number}`
+          : `WhatsApp check: ${data.error || 'Not connected'}`
+      );
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'WhatsApp connection check failed.');
+    }
   }
 
   return (

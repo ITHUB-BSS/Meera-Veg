@@ -45,6 +45,8 @@ import {
 } from '../types';
 import {
   approveSubscriptionPaymentInvoice,
+  parseApiJson,
+  resolveApiUrl,
   updateKitchenTicketStatus,
   updateOrderStatus,
 } from '../services/posService';
@@ -764,8 +766,14 @@ export const RoleAutoPopupCenter: React.FC<RoleAutoPopupCenterProps> = ({
     }
 
     if (effectivePersona === 'BSS_SUPER_ADMIN') {
-      void fetch('/api/health')
-        .then((r) => r.json())
+      void fetch(resolveApiUrl('/api/health'))
+        .then((r) =>
+          parseApiJson<{
+            razorpay?: { configured?: boolean };
+            whatsapp?: { configured?: boolean };
+            geminiConfigured?: boolean;
+          }>(r, 'Health Check')
+        )
         .then((d) => {
           setServerHealth({
             razorpayConfigured: Boolean(d?.razorpay?.configured),

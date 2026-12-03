@@ -25,7 +25,7 @@ import {
   formatInr,
   OFFICIAL_MENU_PDF_URL,
 } from '../types';
-import { authedFetch, logAuditEvent } from '../services/posService';
+import { authedFetch, logAuditEvent, parseApiJson, resolveApiUrl } from '../services/posService';
 
 interface MenuManagementProps {
   restaurantId: string;
@@ -188,7 +188,13 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({
           restaurantName: hotelLabel,
         }),
       });
-      const data = await resp.json();
+      const data = await parseApiJson<{
+        error?: string;
+        retryable?: boolean;
+        source?: string;
+        modelUsed?: string;
+        items?: Array<Record<string, unknown>>;
+      }>(resp, 'PDF Menu Import');
       if (!resp.ok) {
         setStatusMsg({
           type: 'error',
@@ -235,6 +241,23 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      if (!isPdf) {
+        setStatusMsg({
+          type: 'error',
+          text: 'Please choose a valid .pdf menu file.',
+        });
+        return;
+      }
+      const maxBytes = 10 * 1024 * 1024;
+      if (file.size > maxBytes) {
+        const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+        setStatusMsg({
+          type: 'error',
+          text: `Selected PDF is ${sizeMb} MB. Please compress or upload a menu PDF of 10 MB or smaller.`,
+        });
+        return;
+      }
       const reader = new FileReader();
       const base64: string = await new Promise((resolve, reject) => {
         reader.onload = () => resolve(String(reader.result || ''));
@@ -536,7 +559,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({
               <div className="mt-5 border border-zinc-200 rounded-xl overflow-hidden h-[460px]">
                 <iframe
                   title={`${hotelLabel} Menu PDF`}
-                  src={`/api/menu/official-pdf?url=${encodeURIComponent(menuPdfUrl)}`}
+                  src={resolveApiUrl(`/api/menu/official-pdf?url=${encodeURIComponent(menuPdfUrl)}`)}
                   className="w-full h-full"
                 />
               </div>

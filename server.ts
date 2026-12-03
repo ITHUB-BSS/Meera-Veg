@@ -126,10 +126,35 @@ async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Baseline security headers
-  app.use((_req, res, next) => {
+  // Baseline security headers & /api CORS for split static deployments (e.g., Netlify + Cloud Run backend)
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+    if (req.path.startsWith('/api/')) {
+      const origin = String(req.headers.origin || '').trim();
+      const extraOrigins = (process.env.ALLOWED_ORIGINS || '')
+        .split(',')
+        .map((o) => o.trim())
+        .filter(Boolean);
+      const isAllowedOrigin =
+        Boolean(origin) &&
+        (extraOrigins.includes(origin) ||
+          origin === 'https://myhotel-billing.netlify.app' ||
+          /^https:\/\/[a-z0-9-]+\.(netlify\.app|run\.app|web\.app|firebaseapp\.com)$/i.test(origin) ||
+          /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin));
+
+      if (isAllowedOrigin) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
+      }
+      if (req.method === 'OPTIONS') {
+        res.sendStatus(204);
+        return;
+      }
+    }
     next();
   });
 
@@ -203,8 +228,8 @@ async function createServer() {
     }
   );
 
-  // JSON parser for all remaining routes
-  app.use(express.json({ limit: '15mb' }));
+  // JSON parser for all remaining routes (20mb headroom allows 10MB binary PDF as base64)
+  app.use(express.json({ limit: '20mb' }));
 
   // ============================================================================
   // SYSTEM HEALTH
@@ -315,7 +340,11 @@ async function createServer() {
           res.status(400).json({ error: 'Uploaded PDF data is required.' });
           return;
         }
-        const cleaned = pdfBase64.replace(/^data:application\/pdf;base64,/, '');
+        const cleaned = pdfBase64.replace(/^data:[^;]*;base64,/i, '').trim();
+        if (!cleaned) {
+          res.status(400).json({ error: 'Uploaded PDF file appears empty.' });
+          return;
+        }
         if (Buffer.byteLength(cleaned, 'base64') > 10 * 1024 * 1024) {
           res.status(400).json({ error: 'PDF file must be 10 MB or smaller.' });
           return;
@@ -996,6 +1025,31 @@ async function createServer() {
 
   app.post('/api/whatsapp/webhook', (_req: Request, res: Response) => {
     res.sendStatus(200);
+  });
+
+  // Never allow /api/* routes to fall through to HTML index.html or Express HTML error pages
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    const errObj = err as { type?: string; status?: number; statusCode?: number; message?: string } | null;
+    if (req.path.startsWith('/api/')) {
+      if (errObj?.type === 'entity.too.large' || errObj?.status === 413 || errObj?.statusCode === 413) {
+        res.status(413).json({ error: 'Uploaded file is too large. Please upload a PDF of 10 MB or smaller.' });
+        return;
+      }
+      if (errObj?.type === 'entity.parse.failed') {
+        res.status(400).json({ error: 'Malformed JSON request body.' });
+        return;
+      }
+      const status = Number(errObj?.status || errObj?.statusCode || 500);
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: errObj?.message || 'Internal server error.',
+      });
+      return;
+    }
+    next(err);
   });
 
   // ============================================================================

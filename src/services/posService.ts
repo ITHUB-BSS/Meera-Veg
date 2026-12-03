@@ -126,6 +126,54 @@ export const DEFAULT_SUBSCRIPTION_PLANS: Array<{
   },
 ];
 
+export function resolveApiUrl(url: string): string {
+  if (/^https?:\/\//i.test(url)) return url;
+  const base = String(import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (!base) return url;
+  return `${base}${url.startsWith('/') ? url : `/${url}`}`;
+}
+
+export async function parseApiJson<T = Record<string, unknown>>(
+  resp: Response,
+  contextLabel = 'API request'
+): Promise<T> {
+  const text = await resp.text();
+  const trimmed = text.trim();
+  const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+
+  if (resp.status === 413) {
+    throw new Error('The uploaded file is too large (max 10 MB PDF allowed).');
+  }
+
+  if (
+    contentType.includes('text/html') ||
+    trimmed.startsWith('<!DOCTYPE') ||
+    trimmed.startsWith('<html') ||
+    trimmed.startsWith('<')
+  ) {
+    throw new Error(
+      `${contextLabel} could not reach the backend server (received an HTML page instead of JSON). If you deployed statically (e.g. Netlify), set VITE_API_BASE_URL to your running Node server URL or open the full-stack App URL — meanwhile, you can add or edit dishes directly in the Live Menu tab.`
+    );
+  }
+
+  if (!trimmed) {
+    if (!resp.ok) {
+      throw new Error(`${contextLabel} failed with HTTP ${resp.status}.`);
+    }
+    return {} as T;
+  }
+
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error(
+      resp.ok
+        ? `${contextLabel} returned an unexpected non-JSON response.`
+        : `${contextLabel} failed (HTTP ${resp.status}).`
+    );
+  }
+}
+
 export async function authedFetch(url: string, options: RequestInit = {}): Promise<Response> {
   const currentUser = auth.currentUser;
   const token = currentUser ? await currentUser.getIdToken() : '';
@@ -136,7 +184,7 @@ export async function authedFetch(url: string, options: RequestInit = {}): Promi
   if (!headers.has('Content-Type') && options.body && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(url, { ...options, headers });
+  return fetch(resolveApiUrl(url), { ...options, headers });
 }
 
 export async function logAuditEvent(params: {
@@ -2523,7 +2571,7 @@ export async function processAuthorizedRefund(params: {
         environment: params.environment,
       }),
     });
-    const data = await resp.json();
+    const data = await parseApiJson<{ error?: string; refundId?: string }>(resp, 'Razorpay Refund');
     if (!resp.ok) {
       throw new Error(data.error || 'Razorpay refund API error');
     }
@@ -2662,7 +2710,10 @@ export async function sendWhatsAppInvoiceForBill(params: {
       restaurantName: hotelName,
     }),
   });
-  const data = await resp.json();
+  const data = await parseApiJson<{ status?: string; providerMessageId?: string; error?: string }>(
+    resp,
+    'WhatsApp Invoice Delivery'
+  );
   if (!resp.ok) {
     throw new Error(data.error || 'WhatsApp delivery failed');
   }
@@ -2696,5 +2747,5 @@ export async function sendWhatsAppInvoiceForBill(params: {
     handleFirestoreError(err, OperationType.WRITE, `whatsappMessages/${msgId}`);
   }
 
-  return { status: data.status, providerMessageId: data.providerMessageId || '' };
+  return { status: data.status || 'SENT', providerMessageId: data.providerMessageId || '' };
 }
