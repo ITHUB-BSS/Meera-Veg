@@ -83,6 +83,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({
 
   // PDF Import & Verification state
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState('');
   const [publishing, setPublishing] = useState(false);
   const [draftItems, setDraftItems] = useState<ExtractedDraftItem[]>([]);
   const [importSource, setImportSource] = useState<string>('');
@@ -184,6 +185,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({
     }
     setLastImportRequest(reqPayload);
     setImporting(true);
+    setImportProgress('Extracting menu PDF...');
     setStatusMsg(null);
     try {
       const resp = await authedFetch('/api/menu/import-pdf', {
@@ -243,7 +245,9 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({
         reqPayload.pdfBase64
       ) {
         try {
-          const localResult = await extractMenuFromPdfBase64(reqPayload.pdfBase64);
+          const localResult = await extractMenuFromPdfBase64(reqPayload.pdfBase64, (msg) =>
+            setImportProgress(msg)
+          );
           if (localResult.items.length > 0) {
             const mappedLocal: ExtractedDraftItem[] = localResult.items.map((it, idx) => ({
               tempId: `draft-local-${idx}-${Date.now()}`,
@@ -260,7 +264,9 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({
             setImportSource(reqPayload.fileName || 'Uploaded Menu PDF');
             setStatusMsg({
               type: 'success',
-              text: `Extracted ${mappedLocal.length} dishes directly from PDF text in browser across ${localResult.pageCount} page(s) (static hosting mode — no backend API needed). Verify categories and prices below before publishing.`,
+              text: `Extracted ${mappedLocal.length} dishes ${
+                localResult.usedOcr ? 'via browser OCR (scanned PDF)' : 'from PDF text in browser'
+              } across ${localResult.pageCount} page(s). Verify categories, spelling, and prices below before publishing.`,
             });
             return;
           }
@@ -269,8 +275,8 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({
             type: 'error',
             text:
               localResult.totalTextItems === 0
-                ? 'This PDF appears to be a scanned image without selectable text. Scanned image PDFs require the AI backend server (server.ts), or you can add dishes manually in the Live Menu tab.'
-                : 'Read the PDF in browser, but no standard Dish + Price rows matched automatically. Try a text PDF with prices, use the full-stack App URL for AI extraction, or add dishes manually in Live Menu.',
+                ? 'Could not detect readable text or menu lines in this scanned PDF. Ensure the menu scan is clear, try the full-stack App URL for AI vision extraction, or add dishes manually in Live Menu.'
+                : 'Scanned the PDF in browser, but no standard Dish + Price rows matched automatically. Try a clearer menu PDF or add dishes manually in Live Menu.',
           });
           return;
         } catch (localErr) {
@@ -292,6 +298,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({
       });
     } finally {
       setImporting(false);
+      setImportProgress('');
     }
   }
 
@@ -599,10 +606,20 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({
                     <span>{showPdfPreview ? 'Hide Official PDF' : 'Preview Official PDF'}</span>
                   </button>
                 )}
-                <label className="min-h-[40px] px-4 py-2 border border-zinc-200 rounded-lg text-xs font-medium text-zinc-800 hover:bg-zinc-50 inline-flex items-center gap-2 cursor-pointer">
+                <label
+                  className={`min-h-[40px] px-4 py-2 border border-zinc-200 rounded-lg text-xs font-medium text-zinc-800 inline-flex items-center gap-2 ${
+                    importing ? 'opacity-60 cursor-wait bg-zinc-50' : 'hover:bg-zinc-50 cursor-pointer'
+                  }`}
+                >
                   <Upload className="w-4 h-4" />
-                  <span>Upload PDF File</span>
-                  <input type="file" accept="application/pdf" className="hidden" onChange={handleUploadPdf} />
+                  <span>{importing ? importProgress || 'Extracting PDF...' : 'Upload PDF File'}</span>
+                  <input
+                    type="file"
+                    accept="application/pdf"
+                    disabled={importing}
+                    className="hidden"
+                    onChange={handleUploadPdf}
+                  />
                 </label>
                 {menuPdfUrl && (
                   <button

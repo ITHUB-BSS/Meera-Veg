@@ -1,5 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { createWorker } from 'tesseract.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -16,6 +17,7 @@ export interface ParsedPdfMenuItem {
 export interface ParsedPdfMenuResult {
   pageCount: number;
   totalTextItems: number;
+  usedOcr: boolean;
   items: ParsedPdfMenuItem[];
 }
 
@@ -78,10 +80,10 @@ function parseMenuRowSegment(segment: string, currentCategory: string): ParsedPd
 
   // Match dual/multi prices at end: e.g. "Paneer Chilli Half 160 / Full 260" or "Dal Fry 140 / 210"
   const dualPriceMatch = line.match(
-    /^(.*?)\s+(?:([A-Za-z]{2,12})\s*[:\-]?\s*)?(?:₹|rs\.?|inr)?\s*(\d{2,5}(?:\.\d{1,2})?)\s*\/\s*(?:([A-Za-z]{2,12})\s*[:\-]?\s*)?(?:₹|rs\.?|inr)?\s*(\d{2,5}(?:\.\d{1,2})?)\s*(?:\/-)?$/i
+    /^(.*?)\s+(?:([A-Za-z]{2,12})\s*[:\-]?\s*)?(?:₹|rs\.?|inr)?\s*(\d{2,5}(?:\.\d{1,2})?)\s*(?:\/[-.]?)?\s*[\/|]\s*(?:([A-Za-z]{2,12})\s*[:\-]?\s*)?(?:₹|rs\.?|inr)?\s*(\d{2,5}(?:\.\d{1,2})?)\s*(?:\/[-.]?)?$/i
   );
   if (dualPriceMatch) {
-    const rawName = cleanText(dualPriceMatch[1]).replace(/[-–—.:•]+$/, '').trim();
+    const rawName = cleanText(dualPriceMatch[1]).replace(/[-–—.:•_=~]+$/, '').trim();
     const label1 = cleanText(dualPriceMatch[2] || 'Half');
     const price1 = Number(dualPriceMatch[3]);
     const label2 = cleanText(dualPriceMatch[4] || 'Full');
@@ -104,15 +106,15 @@ function parseMenuRowSegment(segment: string, currentCategory: string): ParsedPd
 
   // Match single trailing price: e.g. "Paneer Tikka Masala .... ₹280/-" or "Masala Dosa 110"
   const singlePriceMatch = line.match(
-    /^(.*?)\s*(?:[-–—.:•]{2,}|\s)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5}(?:\.\d{1,2})?)\s*(?:\/-)?$/i
+    /^(.*?)\s*(?:[-–—.:•_=~]{2,}|\s)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5}(?:\.\d{1,2})?)\s*(?:\/[-.]?)?$/i
   );
   if (singlePriceMatch) {
-    const rawName = cleanText(singlePriceMatch[1]).replace(/[-–—.:•]+$/, '').trim();
+    const rawName = cleanText(singlePriceMatch[1]).replace(/[-–—.:•_=~]+$/, '').trim();
     const price = Number(singlePriceMatch[2]);
     if (
       rawName.length >= 2 &&
       /[A-Za-z]/.test(rawName) &&
-      !/^(total|subtotal|gst|cgst|sgst|tax|discount|service charge)/i.test(rawName) &&
+      !/^(total|subtotal|gst|cgst|sgst|tax|discount|service charge|qty|rate|price|sr\.?\s*no)/i.test(rawName) &&
       price >= 5 &&
       price <= 25000
     ) {
@@ -157,15 +159,80 @@ function splitRowIntoColumns(rowItems: PositionedText[]): string[] {
   return segments;
 }
 
-export async function extractMenuFromPdfBase64(pdfBase64: string): Promise<ParsedPdfMenuResult> {
+function parseLinesIntoMenu(lines: string[], startCategory = 'Menu'): { items: ParsedPdfMenuItem[]; lastCategory: string } {
+  let currentCategory = startCategory;
+  const items: ParsedPdfMenuItem[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const rawLine of lines) {
+    const cleaned = cleanText(rawLine);
+    if (!cleaned || isIgnoredHeaderOrFooter(cleaned)) continue;
+
+    const parsedItem = parseMenuRowSegment(cleaned, currentCategory);
+    if (parsedItem) {
+      const dedupeKey = `${parsedItem.categoryName.toLowerCase()}::${parsedItem.name.toLowerCase()}::${parsedItem.price}`;
+      if (!seenKeys.has(dedupeKey)) {
+        seenKeys.add(dedupeKey);
+        items.push(parsedItem);
+      }
+      continue;
+    }
+
+    if (looksLikeCategoryHeading(cleaned)) {
+      currentCategory = toTitleCase(cleaned);
+    }
+  }
+
+  return { items, lastCategory: currentCategory };
+}
+
+function extractLinesFromOcrPage(data: {
+  text?: string;
+  blocks?: Array<{
+    paragraphs?: Array<{
+      lines?: Array<{
+        text: string;
+        words?: Array<{ text: string; bbox: { x0: number; y0: number; x1: number; y1: number } }>;
+      }>;
+    }>;
+  }> | null;
+}): string[] {
+  const outputLines: string[] = [];
+  if (Array.isArray(data.blocks) && data.blocks.length > 0) {
+    for (const block of data.blocks) {
+      for (const para of block.paragraphs || []) {
+        for (const line of para.lines || []) {
+          if (Array.isArray(line.words) && line.words.length > 0) {
+            const wordPositions: PositionedText[] = line.words.map((w) => ({
+              str: w.text,
+              x: w.bbox.x0,
+              y: w.bbox.y0,
+              width: Math.max(4, w.bbox.x1 - w.bbox.x0),
+            }));
+            outputLines.push(...splitRowIntoColumns(wordPositions));
+          } else if (line.text) {
+            outputLines.push(line.text);
+          }
+        }
+      }
+    }
+  }
+  if (outputLines.length === 0 && data.text) {
+    outputLines.push(...data.text.split(/\r?\n/));
+  }
+  return outputLines;
+}
+
+export async function extractMenuFromPdfBase64(
+  pdfBase64: string,
+  onProgress?: (message: string) => void
+): Promise<ParsedPdfMenuResult> {
   const bytes = base64ToUint8Array(pdfBase64);
   const loadingTask = pdfjsLib.getDocument({ data: bytes });
   const pdf = await loadingTask.promise;
 
   let totalTextItems = 0;
-  let currentCategory = 'Menu';
-  const items: ParsedPdfMenuItem[] = [];
-  const seenKeys = new Set<string>();
+  const textLines: string[] = [];
 
   for (let pageNum = 1; pageNum <= pdf.numPages; pageNum += 1) {
     const page = await pdf.getPage(pageNum);
@@ -191,35 +258,65 @@ export async function extractMenuFromPdfBase64(pdfBase64: string): Promise<Parse
       }
     }
 
-    // Top-to-bottom in PDF coordinates (higher y is higher on page)
     rows.sort((a, b) => b.y - a.y);
-
     for (const row of rows) {
-      const segments = splitRowIntoColumns(row.items);
-      for (const seg of segments) {
-        const cleaned = cleanText(seg);
-        if (!cleaned || isIgnoredHeaderOrFooter(cleaned)) continue;
-
-        const parsedItem = parseMenuRowSegment(cleaned, currentCategory);
-        if (parsedItem) {
-          const dedupeKey = `${parsedItem.categoryName.toLowerCase()}::${parsedItem.name.toLowerCase()}::${parsedItem.price}`;
-          if (!seenKeys.has(dedupeKey)) {
-            seenKeys.add(dedupeKey);
-            items.push(parsedItem);
-          }
-          continue;
-        }
-
-        if (looksLikeCategoryHeading(cleaned)) {
-          currentCategory = toTitleCase(cleaned);
-        }
-      }
+      textLines.push(...splitRowIntoColumns(row.items));
     }
   }
 
+  if (totalTextItems > 0) {
+    const parsed = parseLinesIntoMenu(textLines);
+    return {
+      pageCount: pdf.numPages,
+      totalTextItems,
+      usedOcr: false,
+      items: parsed.items,
+    };
+  }
+
+  // Scanned image-only PDF: render each page to canvas and run browser OCR via Tesseract.js
+  const maxOcrPages = Math.min(pdf.numPages, 15);
+  const ocrLines: string[] = [];
+  onProgress?.(`Scanned PDF detected (${pdf.numPages} page${pdf.numPages > 1 ? 's' : ''}). Loading browser OCR engine...`);
+
+  const worker = await createWorker('eng');
+  try {
+    for (let pageNum = 1; pageNum <= maxOcrPages; pageNum += 1) {
+      onProgress?.(`Scanning page ${pageNum} of ${maxOcrPages} with browser OCR...`);
+      const page = await pdf.getPage(pageNum);
+      const baseViewport = page.getViewport({ scale: 1 });
+      const scale = Math.min(2.2, Math.max(1.4, 1600 / Math.max(baseViewport.width, 600)));
+      const viewport = page.getViewport({ scale });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      await page.render({
+        canvas,
+        canvasContext: ctx,
+        viewport,
+      }).promise;
+
+      const result = await worker.recognize(canvas, {}, { blocks: true, text: true });
+      ocrLines.push(...extractLinesFromOcrPage(result.data));
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  } finally {
+    await worker.terminate();
+  }
+
+  const parsedOcr = parseLinesIntoMenu(ocrLines);
   return {
     pageCount: pdf.numPages,
-    totalTextItems,
-    items,
+    totalTextItems: ocrLines.length,
+    usedOcr: true,
+    items: parsedOcr.items,
   };
 }
